@@ -1,0 +1,172 @@
+name: Build Unsigned iOS IPA
+
+on:
+  workflow_dispatch:
+    inputs:
+      app_version:
+        description: 'Optional CFBundleShortVersionString override (e.g. 1.2.0)'
+        required: false
+        default: ''
+        type: string
+
+concurrency:
+  group: build-ios-ipa-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Verify Shared & Mobile (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Verify brand config, types, lint & tests
+        run: |
+          node scripts/sync-brand.mjs --check
+          npm run typecheck --workspace=@xclip/shared
+          npm run test --workspace=@xclip/shared
+          npm run typecheck --workspace=@xclip/mobile
+          npm run lint --workspace=@xclip/mobile
+          npm run test --workspace=@xclip/mobile
+
+  build-ios:
+    name: Compile Unsigned Release .ipa (macOS)
+    runs-on: macos-latest
+    needs: verify
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository (full history for milestone versioning)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Cache npm store
+        uses: actions/cache@v4
+        with:
+          path: ~/.npm
+          key: ${{ runner.os }}-npm-${{ hashFiles('package-lock.json') }}
+          restore-keys: |
+            ${{ runner.os }}-npm-
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Resolve milestone patch & iOS version
+        run: |
+          MILESTONE_PATCH="$(node scripts/resolve-milestone-patch.js)"
+          echo "MILESTONE_PATCH=${MILESTONE_PATCH}" >> "$GITHUB_ENV"
+          echo "BUILD_NUMBER=${{ github.run_number }}" >> "$GITHUB_ENV"
+          if [ -n "${{ inputs.app_version }}" ]; then
+            echo "APP_VERSION=${{ inputs.app_version }}" >> "$GITHUB_ENV"
+          fi
+          echo "Resolved MILESTONE_PATCH=${MILESTONE_PATCH}, BUILD_NUMBER=${{ github.run_number }}"
+
+      - name: Resolve final marketing version from Expo config
+        working-directory: apps/mobile
+        run: |
+          RESOLVED_VERSION="$(npx expo config --type public --json | node -e "const fs=require('fs');const c=JSON.parse(fs.readFileSync(0,'utf8'));console.log(c.version || '1.0.0');")"
+          echo "RESOLVED_VERSION=${RESOLVED_VERSION}" >> "$GITHUB_ENV"
+          echo "Final CFBundleShortVersionString=${RESOLVED_VERSION} (build ${BUILD_NUMBER})"
+
+      - name: Expo CNG prebuild (iOS, no pod install yet)
+        working-directory: apps/mobile
+        run: npx expo prebuild --platform ios --clean --no-install
+
+      - name: Cache CocoaPods repository & Pods directory
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/Library/Caches/CocoaPods
+            apps/mobile/ios/Pods
+            apps/mobile/ios/Podfile.lock
+          key: ${{ runner.os }}-pods-${{ hashFiles('apps/mobile/ios/Podfile', 'package-lock.json', 'apps/mobile/modules/clip-native/ios/ClipNative.podspec') }}
+          restore-keys: |
+            ${{ runner.os }}-pods-${{ hashFiles('apps/mobile/ios/Podfile') }}-
+            ${{ runner.os }}-pods-
+
+      - name: Smart CocoaPods install
+        working-directory: apps/mobile/ios
+        run: |
+          if [ -d Pods ] && [ -f Podfile.lock ]; then
+            echo "Restored CocoaPods cache — running fast pod install"
+            pod install --no-repo-update || pod install --repo-update
+          else
+            echo "Cold CocoaPods build — running pod install --repo-update"
+            pod install --repo-update
+          fi
+
+      - name: Build unsigned Release .app via xcodebuild
+        working-directory: apps/mobile/ios
+        run: |
+          WORKSPACE="$(find . -maxdepth 1 -name '*.xcworkspace' -print -quit)"
+          if [ -z "$WORKSPACE" ]; then
+            echo "ERROR: No .xcworkspace generated in apps/mobile/ios"
+            exit 1
+          fi
+          SCHEME="$(basename "$WORKSPACE" .xcworkspace)"
+          echo "Building workspace=${WORKSPACE} scheme=${SCHEME}"
+          xcodebuild \
+            -workspace "$WORKSPACE" \
+            -scheme "$SCHEME" \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGN_ENTITLEMENTS="" \
+            build
+
+      - name: Verify JS bundle, assets & Info.plist versions
+        run: |
+          APP_PATH="$(find apps/mobile/ios/build/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' -print -quit)"
+          if [ -z "$APP_PATH" ] || [ ! -d "$APP_PATH" ]; then
+            echo "ERROR: Compiled .app not found in Release-iphoneos"
+            exit 1
+          fi
+          echo "APP_PATH=${APP_PATH}" >> "$GITHUB_ENV"
+
+          test -f "${APP_PATH}/main.jsbundle" || { echo "ERROR: Missing main.jsbundle in ${APP_PATH}"; exit 1; }
+          test -f "${APP_PATH}/Info.plist" || { echo "ERROR: Missing Info.plist in ${APP_PATH}"; exit 1; }
+
+          if [ ! -f "${APP_PATH}/Assets.car" ] && [ ! -d "${APP_PATH}/assets" ]; then
+            echo "ERROR: Missing bundled assets (Assets.car or assets/) in ${APP_PATH}"
+            exit 1
+          fi
+
+          PLIST_VER="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "${APP_PATH}/Info.plist")"
+          PLIST_BUILD="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "${APP_PATH}/Info.plist")"
+          echo "Verified ${APP_PATH}: v${PLIST_VER} (${PLIST_BUILD}), main.jsbundle size=$(wc -c < "${APP_PATH}/main.jsbundle") bytes"
+
+      - name: Package unsigned .ipa
+        run: |
+          IPA_NAME="xclip-v${RESOLVED_VERSION}-unsigned.ipa"
+          rm -rf dist-ipa "${IPA_NAME}"
+          mkdir -p dist-ipa/Payload
+          cp -R "${APP_PATH}" dist-ipa/Payload/
+          (cd dist-ipa && zip -qry "../${IPA_NAME}" Payload)
+          ls -lh "${IPA_NAME}"
+          echo "IPA_NAME=${IPA_NAME}" >> "$GITHUB_ENV"
+
+      - name: Upload unsigned .ipa artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: xclip-v${{ env.RESOLVED_VERSION }}-b${{ env.BUILD_NUMBER }}-unsigned-ipa
+          path: ${{ env.IPA_NAME }}
+          retention-days: 30

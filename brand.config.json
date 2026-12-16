@@ -1,0 +1,12 @@
+{
+  "displayName": "xclip.lol",
+  "shortName": "xclip",
+  "slug": "xclip",
+  "domain": "xclip.lol",
+  "defaultServerUrl": "https://xclip.lol",
+  "scheme": "xclip",
+  "bundleId": "lol.xclip.app",
+  "workerName": "xclip-lol",
+  "r2BucketName": "xclip-blobs",
+  "tagline": "Instant encrypted clipboard between desktop and iPhone"
+}

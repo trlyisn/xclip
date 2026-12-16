@@ -1,0 +1,34 @@
+{
+  "name": "xclip-monorepo",
+  "private": true,
+  "version": "1.0.0",
+  "description": "xclip.lol — Instant end-to-end encrypted clipboard between desktop and iPhone",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "lint": "npm run lint --workspaces --if-present",
+    "test": "npm run test --workspaces --if-present",
+    "sync:brand": "node scripts/sync-brand.mjs",
+    "check": "node scripts/sync-brand.mjs --check && npm run typecheck && npm run lint && npm run test",
+    "build:web": "npm run build --workspace=@xclip/web",
+    "dev:api": "npm run dev --workspace=@xclip/api",
+    "dev:web": "npm run dev --workspace=@xclip/web"
+  },
+  "overrides": {
+    "react": "19.3.0",
+    "react-dom": "19.3.0"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.25.0",
+    "eslint": "^9.25.0",
+    "typescript": "~6.0.3",
+    "typescript-eslint": "^8.76.0",
+    "vitest": "^5.1.2"
+  }
+}
