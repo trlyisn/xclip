@@ -8,6 +8,11 @@ on:
         required: false
         default: ''
         type: string
+      clear_pod_cache:
+        description: 'Skip restoring cached ios/Pods & Podfile.lock'
+        required: false
+        default: false
+        type: boolean
 
 concurrency:
   group: build-ios-ipa-${{ github.ref }}
@@ -88,26 +93,37 @@ jobs:
         working-directory: apps/mobile
         run: npx expo prebuild --platform ios --clean --no-install
 
-      - name: Cache CocoaPods repository & Pods directory
+      - name: Cache CocoaPods download cache
+        uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/CocoaPods
+          key: ${{ runner.os }}-cocoapods-dl-v2-${{ hashFiles('apps/mobile/ios/Podfile', 'package-lock.json') }}
+          restore-keys: |
+            ${{ runner.os }}-cocoapods-dl-v2-
+
+      - name: Cache installed iOS Pods (exact match only)
+        id: pods-cache
+        if: ${{ !inputs.clear_pod_cache }}
         uses: actions/cache@v4
         with:
           path: |
-            ~/Library/Caches/CocoaPods
             apps/mobile/ios/Pods
             apps/mobile/ios/Podfile.lock
-          key: ${{ runner.os }}-pods-${{ hashFiles('apps/mobile/ios/Podfile', 'package-lock.json', 'apps/mobile/modules/clip-native/ios/ClipNative.podspec') }}
-          restore-keys: |
-            ${{ runner.os }}-pods-${{ hashFiles('apps/mobile/ios/Podfile') }}-
-            ${{ runner.os }}-pods-
+          key: ${{ runner.os }}-pods-v2-${{ hashFiles('apps/mobile/ios/Podfile', 'package-lock.json', 'apps/mobile/modules/clip-native/ios/ClipNative.podspec') }}
 
       - name: Smart CocoaPods install
         working-directory: apps/mobile/ios
         run: |
-          if [ -d Pods ] && [ -f Podfile.lock ]; then
-            echo "Restored CocoaPods cache — running fast pod install"
-            pod install --no-repo-update || pod install --repo-update
+          if [ "${{ steps.pods-cache.outputs.cache-hit }}" = "true" ] && [ -d Pods ] && [ -f Podfile.lock ]; then
+            echo "Exact CocoaPods cache hit — running fast pod install"
+            if ! pod install --no-repo-update; then
+              echo "Fast pod install failed — wiping stale Pods/Podfile.lock and rebuilding cleanly"
+              rm -rf Pods Podfile.lock
+              pod install --repo-update
+            fi
           else
-            echo "Cold CocoaPods build — running pod install --repo-update"
+            echo "Fresh CocoaPods install (using warm ~/Library/Caches/CocoaPods if available)"
+            rm -rf Pods Podfile.lock
             pod install --repo-update
           fi
 
