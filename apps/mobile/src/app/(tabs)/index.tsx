@@ -11,9 +11,11 @@ import {
 import { useRouter } from 'expo-router';
 import * as Clipboard from 'expo-clipboard';
 import * as ImagePicker from 'expo-image-picker';
+import * as MediaLibrary from 'expo-media-library';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { BRAND, type LocalClip } from '@xclip/shared';
+import { BatchActionBar } from '@/components/BatchActionBar';
 import { CaptureBar } from '@/components/CaptureBar';
 import { ClipCard } from '@/components/ClipCard';
 import { ClipEditModal } from '@/components/ClipEditModal';
@@ -39,6 +41,11 @@ import { useToastStore } from '@/store/useToastStore';
 import { useVaultStore } from '@/store/useVaultStore';
 import { useAccent } from '@/theme/useAccent';
 import { OLED, RADII, SPACING, TAB_BAR_BOTTOM_CLEARANCE } from '@/theme/tokens';
+import {
+  buildBatchCopyText,
+  collectCopyableTextClips,
+  collectSavableImageClips,
+} from '@/utils/batch';
 
 function ListSeparator() {
   return <View style={styles.separator} />;
@@ -60,6 +67,7 @@ export default function StreamScreen() {
   const updateClip = useVaultStore((s) => s.updateClip);
   const togglePin = useVaultStore((s) => s.togglePin);
   const deleteClip = useVaultStore((s) => s.deleteClip);
+  const deleteClips = useVaultStore((s) => s.deleteClips);
   const restoreDeletedClip = useVaultStore((s) => s.restoreDeletedClip);
   const consumeBurnClip = useVaultStore((s) => s.consumeBurnClip);
   const ensureImageLoaded = useVaultStore((s) => s.ensureImageLoaded);
@@ -72,6 +80,9 @@ export default function StreamScreen() {
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [refreshing, setRefreshing] = useState(false);
+  const [selectionMode, setSelectionMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [savingPhotos, setSavingPhotos] = useState(false);
   const [composeState, setComposeState] = useState<{
     burn: boolean;
     session: number;
@@ -145,22 +156,142 @@ export default function StreamScreen() {
     [hapticsEnabled, showToast]
   );
 
+  const copyableTextCount = useMemo(
+    () => collectCopyableTextClips(filteredClips, selectedIds).length,
+    [filteredClips, selectedIds]
+  );
+
+  const savableImages = useMemo(
+    () => collectSavableImageClips(filteredClips, selectedIds),
+    [filteredClips, selectedIds]
+  );
+
+  const selectedVisibleCount = useMemo(
+    () => filteredClips.filter((c) => selectedIds.has(c.id)).length,
+    [filteredClips, selectedIds]
+  );
+
+  const exitSelectionMode = useCallback(() => {
+    setSelectionMode(false);
+    setSelectedIds(new Set());
+  }, []);
+
+  const handleToggleSelectClip = useCallback(
+    (clip: LocalClip) => {
+      triggerHapticLight(hapticsEnabled);
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        if (next.has(clip.id)) next.delete(clip.id);
+        else next.add(clip.id);
+        return next;
+      });
+    },
+    [hapticsEnabled]
+  );
+
+  const handleToggleSelectAll = useCallback(() => {
+    triggerHapticLight(hapticsEnabled);
+    setSelectedIds((prev) => {
+      const allSelected =
+        filteredClips.length > 0 && filteredClips.every((c) => prev.has(c.id));
+      if (allSelected) return new Set();
+      return new Set(filteredClips.map((c) => c.id));
+    });
+  }, [filteredClips, hapticsEnabled]);
+
+  const handleBatchCopyAll = useCallback(async () => {
+    const batch = buildBatchCopyText(filteredClips, selectedIds);
+    if (batch.count === 0) return;
+    await Clipboard.setStringAsync(batch.text);
+    triggerHapticSuccess(hapticsEnabled);
+    showToast(
+      `Copied ${batch.count} ${batch.count === 1 ? 'clip' : 'clips'}`,
+      { tone: 'success' }
+    );
+    exitSelectionMode();
+  }, [exitSelectionMode, filteredClips, hapticsEnabled, selectedIds, showToast]);
+
+  const handleBatchSavePhotos = useCallback(async () => {
+    if (savableImages.length === 0 || savingPhotos) return;
+    setSavingPhotos(true);
+    try {
+      const perm = await MediaLibrary.requestPermissionsAsync(true, ['photo']);
+      if (!perm.granted) {
+        showToast('Photos permission required to save', { tone: 'warning' });
+        return;
+      }
+      let saved = 0;
+      for (const clip of savableImages) {
+        const uri = clip.localFullUri ?? (await ensureImageLoaded(clip.id, 'full'));
+        if (uri) {
+          await MediaLibrary.Asset.create(uri);
+          saved += 1;
+        }
+      }
+      triggerHapticSuccess(hapticsEnabled);
+      showToast(
+        saved > 0
+          ? `Saved ${saved} ${saved === 1 ? 'photo' : 'photos'} to Photos`
+          : 'No photos ready to save',
+        { tone: saved > 0 ? 'success' : 'warning' }
+      );
+      exitSelectionMode();
+    } catch {
+      triggerHapticError(hapticsEnabled);
+      showToast('Could not save selected photos', { tone: 'danger' });
+    } finally {
+      setSavingPhotos(false);
+    }
+  }, [ensureImageLoaded, exitSelectionMode, hapticsEnabled, savableImages, savingPhotos, showToast]);
+
+  const handleBatchDeleteSelected = useCallback(async () => {
+    const ids = filteredClips
+      .filter((c) => selectedIds.has(c.id))
+      .map((c) => c.id);
+    if (ids.length === 0) return;
+    triggerHapticWarning(hapticsEnabled);
+    const count = await deleteClips(ids);
+    showToast(`Deleted ${count} ${count === 1 ? 'clip' : 'clips'}`, {
+      tone: 'default',
+    });
+    exitSelectionMode();
+  }, [deleteClips, exitSelectionMode, filteredClips, hapticsEnabled, selectedIds, showToast]);
+
   const handlePickPhoto = useCallback(async () => {
     triggerHapticLight(hapticsEnabled);
     try {
       const result = await ImagePicker.launchImageLibraryAsync({
         mediaTypes: ['images'],
         quality: 1,
-        allowsMultipleSelection: false,
+        allowsMultipleSelection: true,
+        selectionLimit: 10,
+        orderedSelection: true,
       });
-      if (result.canceled || !result.assets?.[0]?.uri) return;
-      const asset = result.assets[0];
-      showToast('Preparing & encrypting image…', { tone: 'default' });
+      if (result.canceled || !result.assets || result.assets.length === 0) return;
+      const assets = result.assets.filter((a) => Boolean(a.uri));
+      if (assets.length === 0) return;
+
       const limits = getImageQualityLimits(imageQuality);
-      const prepared = await prepareImageFile(asset.uri, limits);
-      await createImageClip(prepared);
+      if (assets.length > 1) {
+        showToast(`Syncing ${assets.length} photos…`, { tone: 'default' });
+      } else {
+        showToast('Preparing & encrypting image…', { tone: 'default' });
+      }
+
+      let uploaded = 0;
+      for (const asset of assets) {
+        const prepared = await prepareImageFile(asset.uri, limits);
+        await createImageClip(prepared);
+        uploaded += 1;
+      }
+
       triggerHapticSuccess(hapticsEnabled);
-      showToast('Photo encrypted & synced', { tone: 'success' });
+      showToast(
+        uploaded > 1
+          ? `${uploaded} photos encrypted & synced`
+          : 'Photo encrypted & synced',
+        { tone: 'success' }
+      );
     } catch (err) {
       triggerHapticError(hapticsEnabled);
       showToast(
@@ -291,6 +422,9 @@ export default function StreamScreen() {
       <ClipCard
         clip={item}
         accent={accent}
+        selectionMode={selectionMode}
+        selected={selectedIds.has(item.id)}
+        onToggleSelect={handleToggleSelectClip}
         onCopy={(c) => void handleCopyClip(c)}
         onCopyOtp={(code) => void handleCopyOtp(code)}
         onCopyImage={(c) => void handleCopyImage(c)}
@@ -313,6 +447,9 @@ export default function StreamScreen() {
       handleOpenDetail,
       handleRequestThumb,
       handleTogglePin,
+      handleToggleSelectClip,
+      selectedIds,
+      selectionMode,
     ]
   );
 
@@ -337,30 +474,60 @@ export default function StreamScreen() {
               />
             </View>
 
-            <Pressable
-              onPress={() => {
-                triggerHapticLight(hapticsEnabled);
-                setSearchOpen((prev) => {
-                  if (prev) setSearchQuery('');
-                  return !prev;
-                });
-              }}
-              accessibilityLabel="Toggle search"
-              style={({ pressed }) => [
-                styles.iconCircle,
-                searchOpen && {
-                  backgroundColor: accent.tint,
-                  borderColor: accent.border,
-                },
-                { opacity: pressed ? 0.72 : 1 },
-              ]}
-            >
-              <Ionicons
-                name={searchOpen ? 'close' : 'search'}
-                size={17}
-                color={searchOpen ? accent.text : OLED.textPrimary}
-              />
-            </Pressable>
+            <View style={styles.headerActions}>
+              {filteredClips.length > 0 || selectionMode ? (
+                <Pressable
+                  onPress={() => {
+                    triggerHapticLight(hapticsEnabled);
+                    if (selectionMode) exitSelectionMode();
+                    else setSelectionMode(true);
+                  }}
+                  accessibilityLabel={selectionMode ? 'Exit selection mode' : 'Select clips'}
+                  style={({ pressed }) => [
+                    styles.selectPill,
+                    selectionMode && {
+                      backgroundColor: accent.tint,
+                      borderColor: accent.border,
+                    },
+                    { opacity: pressed ? 0.72 : 1 },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.selectPillText,
+                      { color: selectionMode ? accent.text : OLED.textSecondary },
+                    ]}
+                  >
+                    {selectionMode ? 'Done' : 'Select'}
+                  </Text>
+                </Pressable>
+              ) : null}
+
+              <Pressable
+                onPress={() => {
+                  triggerHapticLight(hapticsEnabled);
+                  setSearchOpen((prev) => {
+                    if (prev) setSearchQuery('');
+                    return !prev;
+                  });
+                }}
+                accessibilityLabel="Toggle search"
+                style={({ pressed }) => [
+                  styles.iconCircle,
+                  searchOpen && {
+                    backgroundColor: accent.tint,
+                    borderColor: accent.border,
+                  },
+                  { opacity: pressed ? 0.72 : 1 },
+                ]}
+              >
+                <Ionicons
+                  name={searchOpen ? 'close' : 'search'}
+                  size={17}
+                  color={searchOpen ? accent.text : OLED.textPrimary}
+                />
+              </Pressable>
+            </View>
           </View>
 
           {searchOpen ? (
@@ -411,7 +578,12 @@ export default function StreamScreen() {
         ListFooterComponent={undefined}
         contentContainerStyle={[
           styles.listContent,
-          { paddingBottom: TAB_BAR_BOTTOM_CLEARANCE + insets.bottom },
+          {
+            paddingBottom:
+              TAB_BAR_BOTTOM_CLEARANCE +
+              insets.bottom +
+              (selectionMode ? 116 : 0),
+          },
         ]}
         ItemSeparatorComponent={ListSeparator}
         showsVerticalScrollIndicator={false}
@@ -444,6 +616,21 @@ export default function StreamScreen() {
             }}
           />
         }
+      />
+
+      {/* Floating Liquid Glass Batch Action Bar */}
+      <BatchActionBar
+        visible={selectionMode}
+        selectedCount={selectedVisibleCount}
+        totalCount={filteredClips.length}
+        copyableTextCount={copyableTextCount}
+        savableImageCount={savableImages.length}
+        savingPhotos={savingPhotos}
+        accent={accent}
+        onToggleSelectAll={handleToggleSelectAll}
+        onCopyAll={() => void handleBatchCopyAll()}
+        onSaveAllPhotos={() => void handleBatchSavePhotos()}
+        onDeleteSelected={() => void handleBatchDeleteSelected()}
       />
 
       {/* Compose / Burn Modal */}
@@ -521,6 +708,25 @@ const styles = StyleSheet.create({
     fontSize: 19,
     fontWeight: '800',
     letterSpacing: -0.4,
+  },
+  headerActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  selectPill: {
+    height: 34,
+    paddingHorizontal: 12,
+    borderRadius: RADII.pill,
+    backgroundColor: 'rgba(255, 255, 255, 0.06)',
+    borderWidth: 1,
+    borderColor: OLED.subtleBorder,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  selectPillText: {
+    fontSize: 12.5,
+    fontWeight: '700',
   },
   iconCircle: {
     width: 34,

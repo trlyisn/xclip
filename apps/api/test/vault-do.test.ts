@@ -457,10 +457,14 @@ describe('VaultDurableObject — SQLite, Dedup, Burn, Cap, WS Revoke & Alarms', 
 
     // Oldest image clip's R2 object was deleted & quota freed back to 0!
     expect(blobs.objects.size).toBe(0);
-    const health = (await (
-      await app.request('/api/v1/health', { method: 'GET' }, env)
-    ).json()) as { storage: { usedBytes: number } };
-    expect(health.storage.usedBytes).toBe(0);
+    const storage = (await (
+      await app.request(
+        `/api/v1/vault/${VAULT_ID}/storage`,
+        { method: 'GET', headers: { Authorization: `Bearer ${deviceToken}` } },
+        env,
+      )
+    ).json()) as { usedBytes: number };
+    expect(storage.usedBytes).toBe(0);
   });
 
   it('purges expired clips, orphaned pending_blobs, expired tickets & old tombstones in alarm() with 500-key R2 batching', async () => {
@@ -578,10 +582,14 @@ describe('VaultDurableObject — SQLite, Dedup, Burn, Cap, WS Revoke & Alarms', 
     expect(blobs.deleteCalls.length).toBe(1);
     expect(Array.isArray(blobs.deleteCalls[0])).toBe(true);
 
-    const health = (await (
-      await app.request('/api/v1/health', { method: 'GET' }, env)
-    ).json()) as { storage: { usedBytes: number } };
-    expect(health.storage.usedBytes).toBe(0);
+    const storage = (await (
+      await app.request(
+        `/api/v1/vault/${VAULT_ID}/storage`,
+        { method: 'GET', headers: { Authorization: `Bearer ${deviceToken}` } },
+        env,
+      )
+    ).json()) as { usedBytes: number };
+    expect(storage.usedBytes).toBe(0);
 
     // Broadcasted clips.purged to connected WS
     const purgedEvt = parseEvents(clientWs).find((e) => e.type === 'clips.purged');

@@ -10,10 +10,12 @@ import {
 import {
   API_VERSION,
   errorResponse,
+  getCfAccessConfig,
   getMaxBlobBytes,
   jsonResponse,
   type Env,
 } from './env.js';
+import { verifyCfAccessRequest, type JwksFetcher } from './cf-access.js';
 import {
   blobObjectKey,
   parseBlobContentLength,
@@ -115,9 +117,15 @@ async function verifyVaultDevice(
   return { ok: true, deviceId: data.deviceId };
 }
 
+const DEFAULT_ALLOWED_CORS_ORIGINS = [
+  'https://xclip.lol',
+  'http://localhost:5173',
+  'http://127.0.0.1:5173',
+] as const;
+
 function resolveCorsOrigin(origin: string, env: Env): string {
   if (!origin) {
-    return '*';
+    return '';
   }
   const configured = env.CORS_ORIGINS?.trim();
   if (configured) {
@@ -134,14 +142,17 @@ function resolveCorsOrigin(origin: string, env: Env): string {
     }
     return '';
   }
-  // Safe to reflect origin: all endpoints authenticate via explicit Bearer tokens, never cookies.
-  return origin;
+  return (DEFAULT_ALLOWED_CORS_ORIGINS as readonly string[]).includes(origin) ? origin : '';
 }
 
-export function createApp(): Hono<{ Bindings: Env }> {
+export interface CreateAppOptions {
+  cfAccessFetcher?: JwksFetcher;
+}
+
+export function createApp(options?: CreateAppOptions): Hono<{ Bindings: Env }> {
   const app = new Hono<{ Bindings: Env }>();
 
-  // Apply CORS exclusively to /api/* (never mutate 101 WebSocket upgrade responses)
+  // Apply strict CORS exclusively to /api/* (never mutate 101 WebSocket upgrade responses)
   app.use(
     '/api/*',
     cors({
@@ -153,23 +164,70 @@ export function createApp(): Hono<{ Bindings: Env }> {
         'X-Vault-Auth',
         'X-Bootstrap-Secret',
         'X-Device-Id',
+        'CF-Access-Client-Id',
+        'CF-Access-Client-Secret',
+        'Cf-Access-Jwt-Assertion',
       ],
       exposeHeaders: ['Content-Length', 'ETag'],
       maxAge: 86_400,
     }),
   );
 
-  // Health & R2 storage budget telemetry
-  app.get('/api/v1/health', async (c) => {
-    const status = await registryGetStatus(c.env);
+  // Defense-in-depth Cloudflare Zero Trust Access RS256 JWT enforcement
+  // Active whenever both CF_ACCESS_TEAM_DOMAIN and CF_ACCESS_AUD are set.
+  // Protects /api/* (except minimal GET /api/v1/health), /ws/*, and static ASSETS fallback.
+  app.use('*', async (c, next) => {
+    const cfAccessConfig = getCfAccessConfig(c.env);
+    if (!cfAccessConfig) {
+      await next();
+      return;
+    }
+
+    const pathname = new URL(c.req.url).pathname;
+    if (c.req.method === 'GET' && pathname === '/api/v1/health') {
+      await next();
+      return;
+    }
+
+    const verified = await verifyCfAccessRequest(c.req.raw, cfAccessConfig, {
+      fetchJwks: options?.cfAccessFetcher,
+    });
+    if (!verified.ok) {
+      return errorResponse(
+        401,
+        'CF_ACCESS_REQUIRED',
+        'Valid Cloudflare Access authentication is required.',
+      );
+    }
+
+    await next();
+  });
+
+  // Minimal public liveness endpoint (zero storage/tenant telemetry leaked)
+  app.get('/api/v1/health', () => {
     return jsonResponse({
       ok: true,
-      singleTenant: status.singleTenant,
       version: API_VERSION,
-      storage: {
-        usedBytes: status.totalR2Bytes,
-        maxBytes: status.maxGlobalR2Bytes,
-      },
+    });
+  });
+
+  // Authenticated storage & tenant telemetry (requires valid device token)
+  app.get('/api/v1/vault/:vaultId/storage', async (c) => {
+    const vaultId = c.req.param('vaultId');
+    if (!isValidVaultId(vaultId)) {
+      return errorResponse(400, 'INVALID_VAULT_ID', 'Invalid vaultId format.');
+    }
+
+    const authCheck = await verifyVaultDevice(c.env, vaultId, c.req.raw);
+    if (!authCheck.ok) {
+      return authCheck.response;
+    }
+
+    const status = await registryGetStatus(c.env);
+    return jsonResponse({
+      usedBytes: status.totalR2Bytes,
+      maxBytes: status.maxGlobalR2Bytes,
+      singleTenant: status.singleTenant,
     });
   });
 

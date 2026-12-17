@@ -51,6 +51,23 @@ export function normalizeTagInput(raw: string): string[] {
   return Array.from(new Set(parts)).slice(0, 12);
 }
 
+export function formatDevicePlatform(platform: string): string {
+  switch (platform.trim().toLowerCase()) {
+    case 'ios':
+      return 'iOS';
+    case 'macos':
+      return 'macOS';
+    case 'windows':
+      return 'Windows';
+    case 'linux':
+      return 'Linux';
+    case 'web':
+      return 'Web';
+    default:
+      return 'Other';
+  }
+}
+
 export const TTL_PRESETS: readonly { label: string; ms: number | null }[] = [
   { label: '1 hour', ms: 60 * 60 * 1000 },
   { label: '24 hours', ms: 24 * 60 * 60 * 1000 },

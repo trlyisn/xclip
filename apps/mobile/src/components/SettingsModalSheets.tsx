@@ -39,6 +39,7 @@ import { useVaultStore } from '@/store/useVaultStore';
 import {
   TTL_PRESETS,
   formatBytes,
+  formatDevicePlatform,
   formatRelativeTime,
 } from '@/utils/format';
 import { FONTS, OLED, RADII, SPACING } from '@/theme/tokens';
@@ -92,11 +93,14 @@ function VaultDevicesSheetContent({
   const vaultKeyB64 = useVaultStore((s) => s.vaultKeyB64);
   const vaultId = useVaultStore((s) => s.vaultId);
   const deviceId = useVaultStore((s) => s.deviceId);
+  const cfAccessClientId = useVaultStore((s) => s.cfAccessClientId);
+  const cfAccessClientSecret = useVaultStore((s) => s.cfAccessClientSecret);
   const devices = useVaultStore((s) => s.devices);
   const refreshDevices = useVaultStore((s) => s.refreshDevices);
   const revokeDevice = useVaultStore((s) => s.revokeDevice);
   const generatePairingCode = useVaultStore((s) => s.generatePairingCode);
   const updateServerUrl = useVaultStore((s) => s.updateServerUrl);
+  const updateCfAccess = useVaultStore((s) => s.updateCfAccess);
   const rotateVaultKey = useVaultStore((s) => s.rotateVaultKey);
   const hapticsEnabled = useSettingsStore((s) => s.hapticsEnabled);
   const showToast = useToastStore((s) => s.show);
@@ -104,10 +108,16 @@ function VaultDevicesSheetContent({
   const [serverInput, setServerInput] = useState(serverUrl);
   const [savingServer, setSavingServer] = useState(false);
   const [revealKey, setRevealKey] = useState(false);
+  const [cfExpanded, setCfExpanded] = useState(false);
+  const [cfIdInput, setCfIdInput] = useState(cfAccessClientId ?? '');
+  const [cfSecretInput, setCfSecretInput] = useState(cfAccessClientSecret ?? '');
+  const [savingCf, setSavingCf] = useState(false);
   const [pairCode, setPairCode] = useState<{ formatted: string; expiresAt: number } | null>(null);
   const [secondsLeft, setSecondsLeft] = useState(0);
   const [generatingCode, setGeneratingCode] = useState(false);
   const [rotating, setRotating] = useState(false);
+
+  const hasCfAccess = Boolean(cfAccessClientId && cfAccessClientSecret);
 
   useEffect(() => {
     void refreshDevices().catch(() => {});
@@ -129,9 +139,54 @@ function VaultDevicesSheetContent({
 
   const qrUri =
     vaultKeyB64 && serverUrl
-      ? encodeQrPairing({ serverUrl, vaultKeyB64 })
+      ? encodeQrPairing({
+          serverUrl,
+          vaultKeyB64,
+          ...(cfAccessClientId && cfAccessClientSecret
+            ? {
+                cfAccessClientId,
+                cfAccessClientSecret,
+              }
+            : {}),
+        })
       : '';
   const recoveryKey = vaultKeyB64 ? formatRecoveryKey(vaultKeyB64) : '';
+
+  const handleSaveCfAccess = async () => {
+    const ci = cfIdInput.trim();
+    const cs = cfSecretInput.trim();
+    if (!ci || !cs) {
+      showToast('Enter both Client ID and Client Secret', { tone: 'warning' });
+      return;
+    }
+    setSavingCf(true);
+    try {
+      await updateCfAccess({ clientId: ci, clientSecret: cs });
+      setCfExpanded(false);
+      triggerHapticSuccess(hapticsEnabled);
+      showToast('Cloudflare Access token saved', { tone: 'success' });
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to save token', {
+        tone: 'danger',
+      });
+    } finally {
+      setSavingCf(false);
+    }
+  };
+
+  const handleClearCfAccess = async () => {
+    setSavingCf(true);
+    try {
+      await updateCfAccess(null);
+      setCfIdInput('');
+      setCfSecretInput('');
+      setCfExpanded(false);
+      triggerHapticLight(hapticsEnabled);
+      showToast('Cloudflare Access token cleared', { tone: 'default' });
+    } finally {
+      setSavingCf(false);
+    }
+  };
 
   const handleGenerateCode = async () => {
     setGeneratingCode(true);
@@ -202,7 +257,8 @@ function VaultDevicesSheetContent({
         <View style={styles.qrBlock}>
           <QrCodeDisplay value={qrUri} size={184} />
           <Text style={styles.captionCenter}>
-            Scan from another device to pair this encrypted vault ({vaultId?.slice(0, 8)}…)
+            Scan from another device to pair ({vaultId?.slice(0, 8)}…)
+            {hasCfAccess ? ' · Includes CF Access' : ''}
           </Text>
           <View style={styles.inlineRow}>
             <Pressable
@@ -217,8 +273,11 @@ function VaultDevicesSheetContent({
               ]}
             >
               <Ionicons name="keypad-outline" size={16} color={accent.onPrimary} />
-              <Text style={[styles.primaryBtnText, { color: accent.onPrimary }]}>
-                {generatingCode ? 'Creating…' : '10-Char Pair Code'}
+              <Text
+                numberOfLines={1}
+                style={[styles.primaryBtnText, { color: accent.onPrimary }]}
+              >
+                {generatingCode ? 'Creating…' : 'Pair Code'}
               </Text>
             </Pressable>
 
@@ -230,7 +289,9 @@ function VaultDevicesSheetContent({
               ]}
             >
               <Ionicons name="qr-code-outline" size={16} color={OLED.textPrimary} />
-              <Text style={styles.secondaryBtnText}>Re-Pair</Text>
+              <Text numberOfLines={1} style={styles.secondaryBtnText}>
+                Re-Pair
+              </Text>
             </Pressable>
           </View>
         </View>
@@ -289,6 +350,100 @@ function VaultDevicesSheetContent({
             </Text>
           </Pressable>
         </View>
+      </View>
+
+      {/* Cloudflare Zero Trust Access Service Token */}
+      <View style={styles.groupBox}>
+        <Pressable
+          onPress={() => setCfExpanded((v) => !v)}
+          style={styles.rowBetween}
+        >
+          <View style={styles.cfHeaderLeft}>
+            <Ionicons
+              name={hasCfAccess ? 'shield-checkmark' : 'shield-outline'}
+              size={16}
+              color={hasCfAccess ? OLED.success : OLED.textSecondary}
+            />
+            <Text style={styles.groupLabel}>Cloudflare Access</Text>
+          </View>
+          <View style={styles.cfHeaderRight}>
+            <View
+              style={[
+                styles.statusChip,
+                hasCfAccess
+                  ? { backgroundColor: OLED.successSoft, borderColor: OLED.successBorder }
+                  : { backgroundColor: 'rgba(255,255,255,0.06)', borderColor: OLED.subtleBorder },
+              ]}
+            >
+              <Text
+                style={[
+                  styles.statusChipText,
+                  { color: hasCfAccess ? OLED.success : OLED.textSecondary },
+                ]}
+              >
+                {hasCfAccess ? 'Active' : 'Not set'}
+              </Text>
+            </View>
+            <Ionicons
+              name={cfExpanded ? 'chevron-up' : 'chevron-down'}
+              size={15}
+              color={OLED.textTertiary}
+            />
+          </View>
+        </Pressable>
+
+        {cfExpanded ? (
+          <View style={styles.cfFields}>
+            <Text style={styles.caption}>
+              Stored in iOS Keychain and embedded in Pair QR &amp; codes automatically.
+            </Text>
+            <TextInput
+              value={cfIdInput}
+              onChangeText={setCfIdInput}
+              autoCapitalize="none"
+              autoCorrect={false}
+              placeholder="CF-Access-Client-Id"
+              placeholderTextColor={OLED.textTertiary}
+              style={styles.textInputFull}
+            />
+            <TextInput
+              value={cfSecretInput}
+              onChangeText={setCfSecretInput}
+              autoCapitalize="none"
+              autoCorrect={false}
+              secureTextEntry
+              placeholder="CF-Access-Client-Secret"
+              placeholderTextColor={OLED.textTertiary}
+              style={styles.textInputFull}
+            />
+            <View style={styles.inlineRow}>
+              <Pressable
+                onPress={() => void handleSaveCfAccess()}
+                disabled={savingCf}
+                style={({ pressed }) => [
+                  styles.primaryBtn,
+                  {
+                    backgroundColor: accent.primary,
+                    opacity: pressed || savingCf ? 0.78 : 1,
+                  },
+                ]}
+              >
+                <Text style={[styles.primaryBtnText, { color: accent.onPrimary }]}>
+                  {savingCf ? 'Saving…' : 'Save Token'}
+                </Text>
+              </Pressable>
+              {hasCfAccess ? (
+                <Pressable
+                  onPress={() => void handleClearCfAccess()}
+                  disabled={savingCf}
+                  style={styles.revokeBtn}
+                >
+                  <Text style={styles.revokeBtnText}>Clear</Text>
+                </Pressable>
+              ) : null}
+            </View>
+          </View>
+        ) : null}
       </View>
 
       {/* Recovery Key + Sideload Keychain Note */}
@@ -357,7 +512,7 @@ function VaultDevicesSheetContent({
                     {dev.name} {isCurrent ? '(This iPhone)' : ''}
                   </Text>
                   <Text style={styles.deviceSub}>
-                    {dev.platform} · seen {formatRelativeTime(dev.lastSeenAt)}
+                    {formatDevicePlatform(dev.platform)} · seen {formatRelativeTime(dev.lastSeenAt)}
                   </Text>
                 </View>
                 {!isCurrent ? (
@@ -1053,7 +1208,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     gap: 6,
     paddingVertical: 12,
-    paddingHorizontal: SPACING.md,
+    paddingHorizontal: 14,
     borderRadius: RADII.md,
   },
   primaryBtnText: {
@@ -1067,7 +1222,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     gap: 6,
     paddingVertical: 11,
-    paddingHorizontal: SPACING.md,
+    paddingHorizontal: 14,
     borderRadius: RADII.md,
     backgroundColor: 'rgba(255, 255, 255, 0.07)',
     borderWidth: 1,
@@ -1098,6 +1253,42 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
     color: OLED.textPrimary,
     fontSize: 13.5,
+  },
+  textInputFull: {
+    width: '100%',
+    borderRadius: RADII.md,
+    borderWidth: 1,
+    borderColor: OLED.subtleBorder,
+    backgroundColor: 'rgba(0, 0, 0, 0.35)',
+    paddingHorizontal: SPACING.md,
+    paddingVertical: 10,
+    color: OLED.textPrimary,
+    fontSize: 13,
+    fontFamily: FONTS.mono,
+  },
+  cfHeaderLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  cfHeaderRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  cfFields: {
+    gap: SPACING.sm,
+    paddingTop: 4,
+  },
+  statusChip: {
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: RADII.pill,
+    borderWidth: 1,
+  },
+  statusChipText: {
+    fontSize: 11,
+    fontWeight: '700',
   },
   monoBox: {
     fontFamily: FONTS.mono,

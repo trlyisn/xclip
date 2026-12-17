@@ -69,34 +69,39 @@ export const TopBar: React.FC<TopBarProps> = ({
 
   return (
     <header className="sticky top-0 z-30 pt-3 pb-2">
-      <div className="glass-bar mx-auto flex max-w-4xl flex-col gap-2.5 rounded-3xl px-3.5 py-2.5 sm:px-4">
+      <div className="glass-bar mx-auto flex max-w-4xl flex-col gap-2.5 rounded-3xl px-3 py-2.5 sm:px-4">
         {/* Primary Row: Brand + Status, Search, Actions */}
-        <div className="flex items-center gap-2.5">
-          {/* Brand & Live Sync Pill */}
-          <div className="flex shrink-0 items-center gap-2.5">
-            <img
-              src="/icons/icon.svg"
-              alt=""
-              width={28}
-              height={28}
-              className="h-7 w-7 rounded-lg shadow-sm"
-            />
-            <div className="hidden sm:block">
-              <div className="flex items-center gap-2">
-                <span className="text-sm font-semibold tracking-tight text-white">{brandName}</span>
-                <span
-                  data-testid="sync-status-pill"
-                  className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.04] px-2 py-0.5 text-[11px] font-medium text-zinc-300"
-                >
-                  <span className={`h-1.5 w-1.5 rounded-full ${statusConfig.dot}`} />
-                  {statusConfig.label}
-                </span>
-              </div>
+        <div className="flex items-center gap-2 sm:gap-2.5">
+          {/* Brand & Live Sync Pill (compact dot stays visible on narrow screens) */}
+          <div className="flex shrink-0 items-center gap-2">
+            <div className="relative">
+              <img
+                src="/icons/icon.svg"
+                alt=""
+                width={28}
+                height={28}
+                className="h-7 w-7 rounded-lg shadow-sm"
+              />
+              <span
+                aria-hidden="true"
+                title={statusConfig.label}
+                className={`absolute -right-0.5 -bottom-0.5 h-2.5 w-2.5 rounded-full ring-2 ring-[#0c0d14] sm:hidden ${statusConfig.dot}`}
+              />
+            </div>
+            <div className="hidden sm:flex sm:items-center sm:gap-2">
+              <span className="text-sm font-semibold tracking-tight text-white">{brandName}</span>
+              <span
+                data-testid="sync-status-pill"
+                className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.04] px-2 py-0.5 text-[11px] font-medium text-zinc-300"
+              >
+                <span className={`h-1.5 w-1.5 rounded-full ${statusConfig.dot}`} />
+                {statusConfig.label}
+              </span>
             </div>
           </div>
 
           {/* Instant Local Search */}
-          <div className="relative flex-1">
+          <div className="relative min-w-0 flex-1">
             <Search
               aria-hidden="true"
               className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400"
@@ -106,9 +111,9 @@ export const TopBar: React.FC<TopBarProps> = ({
               type="search"
               value={searchQuery}
               onChange={(e) => onSearchChange(e.target.value)}
-              placeholder="Search clips, #tags, domains, types…"
+              placeholder="Search clips, #tags, domains…"
               aria-label="Search clips"
-              className="h-9 w-full rounded-xl border border-white/10 bg-white/[0.05] pr-14 pl-8 text-xs text-white placeholder-zinc-500 transition-colors focus:border-[var(--accent-border)] focus:bg-white/[0.08] focus:outline-none sm:text-sm"
+              className="h-9 w-full rounded-xl border border-white/10 bg-white/[0.05] pr-9 pl-8 text-xs text-white placeholder-zinc-500 transition-colors focus:border-[var(--accent-border)] focus:bg-white/[0.08] focus:outline-none sm:pr-12 sm:text-sm"
             />
             {searchQuery ? (
               <button
@@ -127,11 +132,12 @@ export const TopBar: React.FC<TopBarProps> = ({
           </div>
 
           {/* Right Controls */}
-          <div className="flex shrink-0 items-center gap-1.5">
+          <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
             <button
               type="button"
               onClick={onOpenPair}
-              className={`inline-flex h-9 items-center gap-1.5 rounded-xl border px-3 text-xs font-medium transition-colors ${
+              aria-label="Pair iPhone"
+              className={`inline-flex h-9 items-center justify-center gap-1.5 rounded-xl border px-2.5 text-xs font-medium transition-colors sm:px-3 ${
                 deviceCount <= 1
                   ? 'accent-badge hover:brightness-110'
                   : 'border-white/10 bg-white/[0.05] text-zinc-200 hover:border-white/20 hover:bg-white/[0.1]'
@@ -176,7 +182,7 @@ export const TopBar: React.FC<TopBarProps> = ({
 
         {/* Secondary Row: Segmented View Tabs + Mobile Status */}
         <div className="flex items-center justify-between gap-2 border-t border-white/[0.07] pt-2">
-          <nav aria-label="Clipboard views" className="flex items-center gap-1">
+          <nav aria-label="Clipboard views" className="flex items-center gap-1 overflow-x-auto">
             {tabs.map((tab) => {
               const active = activeTab === tab.id;
               return (
@@ -186,7 +192,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                   role="tab"
                   aria-selected={active}
                   onClick={() => onSelectTab(tab.id)}
-                  className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium transition-all ${
+                  className={`inline-flex shrink-0 items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-medium transition-all sm:px-3 ${
                     active
                       ? 'accent-badge shadow-xs'
                       : 'border-transparent text-zinc-400 hover:bg-white/[0.05] hover:text-zinc-200'
@@ -195,7 +201,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                   {tab.icon}
                   <span>{tab.label}</span>
                   <span
-                    className={`rounded-full px-1.5 py-0.5 font-mono text-[10px] ${
+                    className={`rounded-full px-1.5 py-0.5 font-mono text-[10px] tabular-nums ${
                       active ? 'bg-white/15 text-white' : 'bg-white/[0.06] text-zinc-500'
                     }`}
                   >
@@ -205,6 +211,11 @@ export const TopBar: React.FC<TopBarProps> = ({
               );
             })}
           </nav>
+
+          <span className="inline-flex shrink-0 items-center gap-1.5 text-[11px] font-medium text-zinc-400 sm:hidden">
+            <span className={`h-1.5 w-1.5 rounded-full ${statusConfig.dot}`} />
+            {statusConfig.label}
+          </span>
 
           <div className="hidden items-center gap-2 text-[11px] text-zinc-500 sm:flex">
             <span className="inline-flex items-center gap-1">

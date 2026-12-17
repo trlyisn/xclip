@@ -41,6 +41,23 @@ export function formatOtpDisplay(code: string): string {
   return clean;
 }
 
+export function formatPlatformLabel(platform?: string | null): string {
+  switch ((platform ?? '').toLowerCase()) {
+    case 'ios':
+      return 'iOS';
+    case 'windows':
+      return 'Windows';
+    case 'macos':
+      return 'macOS';
+    case 'linux':
+      return 'Linux';
+    case 'web':
+      return 'Web';
+    default:
+      return 'Device';
+  }
+}
+
 export const TTL_PRESETS: ReadonlyArray<{ label: string; value: number | null; description: string }> = [
   { label: '1 hour', value: 60 * 60 * 1000, description: 'Fast ephemeral stream' },
   { label: '24 hours', value: 24 * 60 * 60 * 1000, description: 'Daily cleanup' },

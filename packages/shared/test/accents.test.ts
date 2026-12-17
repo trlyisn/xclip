@@ -27,6 +27,7 @@ describe('OLED accent themes & WCAG AA contrast', () => {
       expect(contrastRatio(theme.onPrimary, theme.primary)).toBeGreaterThanOrEqual(
         4.5,
       );
+      expect(contrastRatio(theme.pasteBg, '#FFFFFF')).toBeGreaterThanOrEqual(4.5);
       expect(theme.aurora).toHaveLength(3);
       expect(theme.focusGradient).toHaveLength(3);
     }

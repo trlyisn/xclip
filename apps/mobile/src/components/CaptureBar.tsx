@@ -25,7 +25,8 @@ export interface CaptureBarProps {
 /**
  * Primary Quick Capture Bar:
  * Hosts the UNCLIPPED, FULL-OPACITY native iOS 16+ UIPasteControl (zero "Allow Paste" nag!)
- * alongside compact [Photo], [Note], and [Burn] pills.
+ * using WCAG >= 4.5:1 `accent.pasteBg` + `#FFFFFF` foreground so it stays legible even when dimmed,
+ * alongside balanced [Photo], [Note], and [Burn] pills.
  */
 export function CaptureBar({
   accent,
@@ -57,8 +58,8 @@ export function CaptureBar({
       <View style={styles.pasteSlot}>
         {nativeAvailable ? (
           <NativePasteButton
-            accentColor={accent.primary}
-            foregroundColor={accent.onPrimary}
+            accentColor={accent.pasteBg}
+            foregroundColor="#FFFFFF"
             displayMode="iconAndLabel"
             cornerStyle="capsule"
             maxBytes={limits.maxBytes}
@@ -73,11 +74,11 @@ export function CaptureBar({
             onPress={() => void handleFallbackPaste()}
             style={({ pressed }) => [
               styles.fallbackPasteBtn,
-              { backgroundColor: accent.primary, opacity: pressed ? 0.85 : 1 },
+              { backgroundColor: accent.pasteBg, opacity: pressed ? 0.85 : 1 },
             ]}
           >
-            <Ionicons name="clipboard-outline" size={16} color={accent.onPrimary} />
-            <Text style={[styles.fallbackPasteText, { color: accent.onPrimary }]}>
+            <Ionicons name="clipboard-outline" size={15} color="#FFFFFF" />
+            <Text style={styles.fallbackPasteText} numberOfLines={1}>
               Paste
             </Text>
           </Pressable>
@@ -87,14 +88,16 @@ export function CaptureBar({
       <View style={styles.pillGroup}>
         <Pressable
           onPress={onPickPhoto}
-          accessibilityLabel="Pick photo"
+          accessibilityLabel="Pick photos"
           style={({ pressed }) => [
             styles.actionPill,
             { opacity: pressed ? 0.72 : 1 },
           ]}
         >
-          <Ionicons name="image-outline" size={15} color={OLED.textPrimary} />
-          <Text style={styles.actionPillText}>Photo</Text>
+          <Ionicons name="image-outline" size={14} color={OLED.textPrimary} />
+          <Text style={styles.actionPillText} numberOfLines={1}>
+            Photo
+          </Text>
         </Pressable>
 
         <Pressable
@@ -105,8 +108,10 @@ export function CaptureBar({
             { opacity: pressed ? 0.72 : 1 },
           ]}
         >
-          <Ionicons name="create-outline" size={15} color={OLED.textPrimary} />
-          <Text style={styles.actionPillText}>Note</Text>
+          <Ionicons name="create-outline" size={14} color={OLED.textPrimary} />
+          <Text style={styles.actionPillText} numberOfLines={1}>
+            Note
+          </Text>
         </Pressable>
 
         <Pressable
@@ -118,8 +123,10 @@ export function CaptureBar({
             { opacity: pressed ? 0.72 : 1 },
           ]}
         >
-          <Ionicons name="flame-outline" size={15} color={OLED.warning} />
-          <Text style={styles.burnPillText}>Burn</Text>
+          <Ionicons name="flame-outline" size={14} color={OLED.warning} />
+          <Text style={styles.burnPillText} numberOfLines={1}>
+            Burn
+          </Text>
         </Pressable>
       </View>
     </View>
@@ -130,49 +137,51 @@ const styles = StyleSheet.create({
   container: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: SPACING.sm,
+    gap: 8,
     paddingHorizontal: SPACING.lg,
     paddingVertical: SPACING.sm,
     overflow: 'visible',
   },
   // Strictly unclipped, opacity: 1.0 for UIPasteControl compliance
   pasteSlot: {
-    minWidth: 108,
+    width: 102,
     height: 40,
     opacity: 1,
     overflow: 'visible',
   },
   nativePasteControl: {
-    width: 112,
+    width: 102,
     height: 40,
   },
   fallbackPasteBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 6,
+    gap: 5,
+    width: 102,
     height: 40,
-    paddingHorizontal: 16,
+    paddingHorizontal: 12,
     borderRadius: RADII.pill,
   },
   fallbackPasteText: {
-    fontSize: 14,
+    color: '#FFFFFF',
+    fontSize: 13,
     fontWeight: '700',
   },
   pillGroup: {
     flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'flex-end',
     gap: 6,
   },
   actionPill: {
+    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 5,
-    height: 38,
-    paddingHorizontal: 11,
+    justifyContent: 'center',
+    gap: 4,
+    height: 40,
+    paddingHorizontal: 8,
     borderRadius: RADII.pill,
     backgroundColor: OLED.cardBg,
     borderWidth: 1,
@@ -180,7 +189,7 @@ const styles = StyleSheet.create({
   },
   actionPillText: {
     color: OLED.textPrimary,
-    fontSize: 12.5,
+    fontSize: 12,
     fontWeight: '600',
   },
   burnPill: {
@@ -189,7 +198,7 @@ const styles = StyleSheet.create({
   },
   burnPillText: {
     color: OLED.warning,
-    fontSize: 12.5,
+    fontSize: 12,
     fontWeight: '700',
   },
 });

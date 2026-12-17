@@ -87,7 +87,13 @@ export function parseIncomingDeepLink(url: string): ParsedDeepLink {
   if (rawRoute === 'pair' && params.has('u') && params.has('k')) {
     const u = encodeURIComponent(params.get('u') ?? '');
     const k = encodeURIComponent(params.get('k') ?? '');
-    return { type: 'pair-qr', rawUri: `cvpair://v1?u=${u}&k=${k}` };
+    const ci = params.get('ci')?.trim();
+    const cs = params.get('cs')?.trim();
+    const cfSuffix =
+      ci && cs
+        ? `&ci=${encodeURIComponent(ci)}&cs=${encodeURIComponent(cs)}`
+        : '';
+    return { type: 'pair-qr', rawUri: `cvpair://v1?u=${u}&k=${k}${cfSuffix}` };
   }
 
   return { type: 'unknown' };

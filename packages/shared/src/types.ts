@@ -153,15 +153,24 @@ export interface PairingCodeParts {
   formatted: string;
 }
 
+export interface CfAccessCredentials {
+  clientId: string;
+  clientSecret: string;
+}
+
 export interface QrPairingPayload {
   serverUrl: string;
   vaultKeyB64: string;
+  cfAccessClientId?: string;
+  cfAccessClientSecret?: string;
 }
 
 export interface WrappedPairingContent {
   v: 1;
   vaultKeyB64: string;
   serverUrl?: string;
+  cfAccessClientId?: string;
+  cfAccessClientSecret?: string;
 }
 
 export interface CryptoAdapter {
@@ -195,11 +204,18 @@ export interface CryptoAdapter {
 
 export interface HealthResponse {
   ok: boolean;
-  singleTenant: boolean;
-  storage: {
+  version?: string;
+  singleTenant?: boolean;
+  storage?: {
     usedBytes: number;
     maxBytes: number;
   };
+}
+
+export interface VaultStorageStatusResponse {
+  usedBytes: number;
+  maxBytes: number;
+  singleTenant: boolean;
 }
 
 export interface RegisterDeviceRequest {

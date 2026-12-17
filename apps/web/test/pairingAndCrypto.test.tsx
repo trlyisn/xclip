@@ -105,7 +105,7 @@ describe('E2EE WebCrypto round-trip & Pairing UI', () => {
     expect(codeInput).toHaveValue('ABCD-123-456');
 
     fireEvent.click(screen.getByRole('button', { name: /Pair This Browser/i }));
-    await waitFor(() => expect(onPair).toHaveBeenCalledWith('ABCD-123-456'));
+    await waitFor(() => expect(onPair).toHaveBeenCalledWith('ABCD-123-456', {}));
 
     // Restore from Recovery Key
     fireEvent.click(screen.getByRole('button', { name: /Back/i }));
@@ -118,7 +118,7 @@ describe('E2EE WebCrypto round-trip & Pairing UI', () => {
 
     fireEvent.change(screen.getByLabelText(/Recovery Key/i), { target: { value: recovery } });
     fireEvent.click(screen.getByRole('button', { name: /Restore Vault/i }));
-    await waitFor(() => expect(onRestore).toHaveBeenCalledWith(recovery));
+    await waitFor(() => expect(onRestore).toHaveBeenCalledWith(recovery, {}));
   });
 
   it('renders PairModal QR code, live 10-char code with countdown, and Crockford recovery key', async () => {
@@ -135,18 +135,22 @@ describe('E2EE WebCrypto round-trip & Pairing UI', () => {
         open={true}
         serverUrl="https://xclip.lol"
         vaultKeyB64={vaultKeyB64}
+        cfAccess={{ clientId: 'cf-id-test.access', clientSecret: 'cf-secret-test' }}
+        onSaveCfAccess={vi.fn()}
         onGeneratePairingCode={onGenerate}
         onClose={vi.fn()}
       />,
     );
 
-    // QR Code rendered with exact cvpair://v1 URI
+    // QR Code rendered with exact cvpair://v1 URI including CF Access Service Token
     const qrImg = await screen.findByTestId('pair-qr-image');
     const src = qrImg.getAttribute('src') ?? '';
     const encodedUri = atob(src.replace('data:image/png;base64,', ''));
     const decodedQr = decodeQrPairing(encodedUri);
     expect(decodedQr.serverUrl).toBe('https://xclip.lol');
     expect(decodedQr.vaultKeyB64).toBe(vaultKeyB64);
+    expect(decodedQr.cfAccessClientId).toBe('cf-id-test.access');
+    expect(decodedQr.cfAccessClientSecret).toBe('cf-secret-test');
 
     // Switch to 10-Char Code tab and generate live code
     fireEvent.click(screen.getByRole('button', { name: /10-Char Code/i }));

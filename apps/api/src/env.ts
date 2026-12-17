@@ -9,6 +9,33 @@ export interface Env {
   MAX_BLOB_BYTES?: string;
   BOOTSTRAP_SECRET?: string;
   CORS_ORIGINS?: string;
+  CF_ACCESS_TEAM_DOMAIN?: string;
+  CF_ACCESS_AUD?: string;
+}
+
+export interface CfAccessConfig {
+  teamDomain: string;
+  issuer: string;
+  aud: string;
+}
+
+export function getCfAccessConfig(
+  env: Pick<Env, 'CF_ACCESS_TEAM_DOMAIN' | 'CF_ACCESS_AUD'>,
+): CfAccessConfig | null {
+  const rawDomain = (env.CF_ACCESS_TEAM_DOMAIN ?? '').trim();
+  const aud = (env.CF_ACCESS_AUD ?? '').trim();
+  if (!rawDomain || !aud) {
+    return null;
+  }
+  const teamDomain = rawDomain.replace(/^https?:\/\//i, '').replace(/\/+$/, '');
+  if (!teamDomain) {
+    return null;
+  }
+  return {
+    teamDomain,
+    issuer: `https://${teamDomain}`,
+    aud,
+  };
 }
 
 export const API_VERSION = '1.0.0';

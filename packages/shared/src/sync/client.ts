@@ -1,5 +1,6 @@
 import type {
   BlobVariant,
+  CfAccessCredentials,
   ClaimPairingRequest,
   ClaimPairingResponse,
   ConsumeClipResponse,
@@ -22,6 +23,7 @@ import type {
   SettingsResponse,
   SyncEvent,
   UploadBlobResponse,
+  VaultStorageStatusResponse,
   WsTicketResponse,
 } from '../types';
 
@@ -57,7 +59,41 @@ export interface WebSocketLike {
   onerror: ((event: unknown) => void) | null;
 }
 
-type WebSocketConstructorLike = new (url: string) => WebSocketLike;
+export interface WebSocketConnectOptions {
+  headers?: Record<string, string>;
+}
+
+type WebSocketConstructorLike = new (
+  url: string,
+  protocols?: string | string[],
+  options?: WebSocketConnectOptions,
+) => WebSocketLike;
+
+function normalizeCfAccess(
+  creds?: CfAccessCredentials | null,
+): CfAccessCredentials | null {
+  if (!creds) return null;
+  const clientId = creds.clientId.trim();
+  const clientSecret = creds.clientSecret.trim();
+  if (!clientId || !clientSecret) return null;
+  return { clientId, clientSecret };
+}
+
+export function buildCfAccessHeaders(
+  creds?: CfAccessCredentials | null,
+): Record<string, string> {
+  const normalized = normalizeCfAccess(creds);
+  if (!normalized) return {};
+  return {
+    'CF-Access-Client-Id': normalized.clientId,
+    'CF-Access-Client-Secret': normalized.clientSecret,
+  };
+}
+
+function isReactNativeRuntime(): boolean {
+  const nav = (globalThis as { navigator?: { product?: string } }).navigator;
+  return nav?.product === 'ReactNative';
+}
 
 function getDefaultFetch(): FetchLike {
   const fn = (globalThis as { fetch?: FetchLike }).fetch;
@@ -67,11 +103,20 @@ function getDefaultFetch(): FetchLike {
   return (input, init) => fn(input, init);
 }
 
-function createDefaultWebSocket(url: string): WebSocketLike {
+function createDefaultWebSocket(
+  url: string,
+  options?: WebSocketConnectOptions,
+): WebSocketLike {
   const Ctor = (globalThis as { WebSocket?: WebSocketConstructorLike })
     .WebSocket;
   if (typeof Ctor !== 'function') {
     throw new Error('Global WebSocket is not available');
+  }
+  const hasHeaders = Boolean(
+    options?.headers && Object.keys(options.headers).length > 0,
+  );
+  if (hasHeaders && isReactNativeRuntime()) {
+    return new Ctor(url, [], { headers: options!.headers });
   }
   return new Ctor(url);
 }
@@ -108,6 +153,7 @@ export interface XclipApiClientConfig {
   serverUrl: string;
   vaultId?: string;
   deviceToken?: string;
+  cfAccess?: CfAccessCredentials | null;
   fetchImpl?: FetchLike;
   onUnauthorized?: () => void;
 }
@@ -120,6 +166,7 @@ export class XclipApiClient {
   private serverUrl: string;
   private vaultId?: string;
   private deviceToken?: string;
+  private cfAccess: CfAccessCredentials | null;
   private readonly fetchImpl: FetchLike;
   private readonly onUnauthorized?: () => void;
 
@@ -127,6 +174,7 @@ export class XclipApiClient {
     this.serverUrl = normalizeBaseUrl(config.serverUrl);
     this.vaultId = config.vaultId;
     this.deviceToken = config.deviceToken;
+    this.cfAccess = normalizeCfAccess(config.cfAccess);
     this.fetchImpl = config.fetchImpl ?? getDefaultFetch();
     this.onUnauthorized = config.onUnauthorized;
   }
@@ -142,6 +190,14 @@ export class XclipApiClient {
   setCredentials(creds: { vaultId?: string; deviceToken?: string }): void {
     this.vaultId = creds.vaultId;
     this.deviceToken = creds.deviceToken;
+  }
+
+  setCfAccess(creds: CfAccessCredentials | null): void {
+    this.cfAccess = normalizeCfAccess(creds);
+  }
+
+  getCfAccess(): CfAccessCredentials | null {
+    return this.cfAccess;
   }
 
   private requireVaultId(): string {
@@ -171,6 +227,7 @@ export class XclipApiClient {
   ): Promise<T> {
     const headers: Record<string, string> = {
       Accept: 'application/json',
+      ...buildCfAccessHeaders(this.cfAccess),
       ...(options.authenticated ? this.requireAuthHeaders() : {}),
       ...options.headers,
     };
@@ -223,6 +280,7 @@ export class XclipApiClient {
 
       if (
         authenticated &&
+        code !== 'CF_ACCESS_REQUIRED' &&
         (res.status === 401 || (res.status === 403 && code === 'DEVICE_REVOKED'))
       ) {
         this.onUnauthorized?.();
@@ -238,10 +296,18 @@ export class XclipApiClient {
     return parsed as T;
   }
 
-  /* ---- Health ---- */
+  /* ---- Health & Storage Status ---- */
 
   health(): Promise<HealthResponse> {
     return this.requestJson<HealthResponse>('/api/v1/health');
+  }
+
+  getStorageStatus(): Promise<VaultStorageStatusResponse> {
+    const vaultId = this.requireVaultId();
+    return this.requestJson<VaultStorageStatusResponse>(
+      `/api/v1/vault/${encodeURIComponent(vaultId)}/storage`,
+      { authenticated: true },
+    );
   }
 
   /* ---- Devices & Vault Ownership ---- */
@@ -380,6 +446,7 @@ export class XclipApiClient {
       {
         method: 'PUT',
         headers: {
+          ...buildCfAccessHeaders(this.cfAccess),
           ...this.requireAuthHeaders(),
           'Content-Type': 'application/octet-stream',
           Accept: 'application/json',
@@ -400,7 +467,10 @@ export class XclipApiClient {
       `${this.serverUrl}/api/v1/vault/${encodeURIComponent(vaultId)}/blobs/${encodeURIComponent(clipId)}/${variant}`,
       {
         method: 'GET',
-        headers: this.requireAuthHeaders(),
+        headers: {
+          ...buildCfAccessHeaders(this.cfAccess),
+          ...this.requireAuthHeaders(),
+        },
       },
     );
 
@@ -454,6 +524,7 @@ export interface XclipRealtimeClientConfig {
   api: Pick<XclipApiClient, 'createWsTicket'>;
   serverUrl: string;
   vaultId: string;
+  cfAccess?: CfAccessCredentials | null;
   onEvent: (event: SyncEvent) => void;
   onStatusChange?: (status: RealtimeStatus) => void;
   onRevoked?: () => void;
@@ -461,7 +532,10 @@ export interface XclipRealtimeClientConfig {
   pingIntervalMs?: number;
   baseBackoffMs?: number;
   maxBackoffMs?: number;
-  webSocketFactory?: (url: string) => WebSocketLike;
+  webSocketFactory?: (
+    url: string,
+    options?: WebSocketConnectOptions,
+  ) => WebSocketLike;
 }
 
 export const WS_CLOSE_REVOKED = 4001;
@@ -482,6 +556,7 @@ export class XclipRealtimeClient {
   private readonly api: Pick<XclipApiClient, 'createWsTicket'>;
   private readonly serverUrl: string;
   private readonly vaultId: string;
+  private cfAccess: CfAccessCredentials | null;
   private readonly onEvent: (event: SyncEvent) => void;
   private readonly onStatusChange?: (status: RealtimeStatus) => void;
   private readonly onRevoked?: () => void;
@@ -489,7 +564,10 @@ export class XclipRealtimeClient {
   private readonly pingIntervalMs: number;
   private readonly baseBackoffMs: number;
   private readonly maxBackoffMs: number;
-  private readonly webSocketFactory: (url: string) => WebSocketLike;
+  private readonly webSocketFactory: (
+    url: string,
+    options?: WebSocketConnectOptions,
+  ) => WebSocketLike;
 
   private socket: WebSocketLike | null = null;
   private status: RealtimeStatus = 'disconnected';
@@ -504,6 +582,7 @@ export class XclipRealtimeClient {
     this.api = config.api;
     this.serverUrl = normalizeBaseUrl(config.serverUrl);
     this.vaultId = config.vaultId;
+    this.cfAccess = normalizeCfAccess(config.cfAccess);
     this.onEvent = config.onEvent;
     this.onStatusChange = config.onStatusChange;
     this.onRevoked = config.onRevoked;
@@ -512,6 +591,10 @@ export class XclipRealtimeClient {
     this.baseBackoffMs = config.baseBackoffMs ?? 1_000;
     this.maxBackoffMs = config.maxBackoffMs ?? 30_000;
     this.webSocketFactory = config.webSocketFactory ?? createDefaultWebSocket;
+  }
+
+  setCfAccess(creds: CfAccessCredentials | null): void {
+    this.cfAccess = normalizeCfAccess(creds);
   }
 
   getStatus(): RealtimeStatus {
@@ -575,7 +658,9 @@ export class XclipRealtimeClient {
       if (this.stopped) return;
       if (
         err instanceof XclipApiError &&
-        (err.status === 401 || err.status === 403)
+        err.code !== 'CF_ACCESS_REQUIRED' &&
+        (err.status === 401 ||
+          (err.status === 403 && err.code === 'DEVICE_REVOKED'))
       ) {
         this.handleRevoked();
         return;
@@ -587,7 +672,11 @@ export class XclipRealtimeClient {
     if (this.stopped) return;
 
     const wsUrl = `${httpToWsUrl(this.serverUrl)}/ws/v1/vault/${encodeURIComponent(this.vaultId)}?ticket=${encodeURIComponent(ticket)}`;
-    const sock = this.webSocketFactory(wsUrl);
+    const cfHeaders = buildCfAccessHeaders(this.cfAccess);
+    const sock =
+      Object.keys(cfHeaders).length > 0
+        ? this.webSocketFactory(wsUrl, { headers: cfHeaders })
+        : this.webSocketFactory(wsUrl);
     this.socket = sock;
 
     sock.onopen = () => {

@@ -101,6 +101,13 @@ export class RegistryDurableObject extends DurableObject<Env> {
       const now = Date.now();
 
       if (state.owner_vault_id === null) {
+        if (configuredSecret.length > 0 && !bootstrapMatched) {
+          return errorResponse(
+            403,
+            'BOOTSTRAP_SECRET_REQUIRED',
+            'A valid bootstrap secret is required to claim initial vault ownership.',
+          );
+        }
         this.ctx.storage.sql.exec(
           'UPDATE registry_state SET owner_vault_id = ?, updated_at = ? WHERE id = 1',
           vaultId,

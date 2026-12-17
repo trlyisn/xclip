@@ -130,7 +130,39 @@
 
 .clip-card:hover {
   background: var(--surface-card-hover);
-  border-color: rgba(255, 255, 255, 0.15);
+  border-color: rgba(255, 255, 255, 0.16);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    0 8px 24px -14px rgba(0, 0, 0, 0.75);
+}
+
+.clip-card[data-selected="true"] {
+  background: rgba(22, 26, 38, 0.94);
+  border-color: var(--accent-primary);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.09),
+    0 0 0 1px var(--accent-border),
+    0 10px 30px -12px var(--accent-glow);
+}
+
+@keyframes oledShimmer {
+  0% {
+    background-position: -200% 0;
+  }
+  100% {
+    background-position: 200% 0;
+  }
+}
+
+.thumb-shimmer {
+  background: linear-gradient(
+    110deg,
+    rgba(255, 255, 255, 0.03) 25%,
+    rgba(255, 255, 255, 0.09) 48%,
+    rgba(255, 255, 255, 0.03) 72%
+  );
+  background-size: 200% 100%;
+  animation: oledShimmer 1.8s ease-in-out infinite;
 }
 
 .clip-card[data-focused="true"] {
@@ -254,7 +286,8 @@
   .aurora-orb-a,
   .aurora-orb-b,
   .aurora-orb-c,
-  .clip-copied-flash {
+  .clip-copied-flash,
+  .thumb-shimmer {
     animation: none !important;
   }
 

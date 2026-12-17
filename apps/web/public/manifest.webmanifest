@@ -1,5 +1,5 @@
 {
-  "name": "xclip.lol",
+  "name": "xclip",
   "short_name": "xclip",
   "description": "Instant encrypted clipboard between desktop and iPhone",
   "start_url": "/",
@@ -8,7 +8,10 @@
   "orientation": "any",
   "background_color": "#000000",
   "theme_color": "#000000",
-  "categories": ["productivity", "utilities"],
+  "categories": [
+    "productivity",
+    "utilities"
+  ],
   "icons": [
     {
       "src": "/icons/icon.svg",

@@ -10,14 +10,17 @@ import {
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import * as Clipboard from 'expo-clipboard';
+import * as MediaLibrary from 'expo-media-library';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import type { LocalClip } from '@xclip/shared';
+import { BatchActionBar } from '@/components/BatchActionBar';
 import { ClipCard } from '@/components/ClipCard';
 import { ClipEditModal } from '@/components/ClipEditModal';
 import { EmptyState } from '@/components/EmptyState';
 import { LiquidGlassSurface } from '@/components/LiquidGlassSurface';
 import {
+  triggerHapticError,
   triggerHapticLight,
   triggerHapticSuccess,
   triggerHapticWarning,
@@ -29,6 +32,11 @@ import { useToastStore } from '@/store/useToastStore';
 import { useVaultStore } from '@/store/useVaultStore';
 import { useAccent } from '@/theme/useAccent';
 import { OLED, RADII, SPACING, TAB_BAR_BOTTOM_CLEARANCE } from '@/theme/tokens';
+import {
+  buildBatchCopyText,
+  collectCopyableTextClips,
+  collectSavableImageClips,
+} from '@/utils/batch';
 
 function ListSeparator() {
   return <View style={styles.separator} />;
@@ -43,6 +51,7 @@ export default function VaultScreen() {
   const updateClip = useVaultStore((s) => s.updateClip);
   const togglePin = useVaultStore((s) => s.togglePin);
   const deleteClip = useVaultStore((s) => s.deleteClip);
+  const deleteClips = useVaultStore((s) => s.deleteClips);
   const restoreDeletedClip = useVaultStore((s) => s.restoreDeletedClip);
   const ensureImageLoaded = useVaultStore((s) => s.ensureImageLoaded);
 
@@ -52,6 +61,9 @@ export default function VaultScreen() {
 
   const [query, setQuery] = useState('');
   const [selectedTag, setSelectedTag] = useState<string | null>(null);
+  const [selectionMode, setSelectionMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [savingPhotos, setSavingPhotos] = useState(false);
   const [editingClip, setEditingClip] = useState<{
     clip: LocalClip;
     session: number;
@@ -93,6 +105,107 @@ export default function VaultScreen() {
       );
     });
   }, [activeTag, pinnedClips, query]);
+
+  const copyableTextCount = useMemo(
+    () => collectCopyableTextClips(visibleClips, selectedIds).length,
+    [selectedIds, visibleClips]
+  );
+
+  const savableImages = useMemo(
+    () => collectSavableImageClips(visibleClips, selectedIds),
+    [selectedIds, visibleClips]
+  );
+
+  const selectedVisibleCount = useMemo(
+    () => visibleClips.filter((c) => selectedIds.has(c.id)).length,
+    [selectedIds, visibleClips]
+  );
+
+  const exitSelectionMode = useCallback(() => {
+    setSelectionMode(false);
+    setSelectedIds(new Set());
+  }, []);
+
+  const handleToggleSelectClip = useCallback(
+    (clip: LocalClip) => {
+      triggerHapticLight(hapticsEnabled);
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        if (next.has(clip.id)) next.delete(clip.id);
+        else next.add(clip.id);
+        return next;
+      });
+    },
+    [hapticsEnabled]
+  );
+
+  const handleToggleSelectAll = useCallback(() => {
+    triggerHapticLight(hapticsEnabled);
+    setSelectedIds((prev) => {
+      const allSelected =
+        visibleClips.length > 0 && visibleClips.every((c) => prev.has(c.id));
+      if (allSelected) return new Set();
+      return new Set(visibleClips.map((c) => c.id));
+    });
+  }, [hapticsEnabled, visibleClips]);
+
+  const handleBatchCopyAll = useCallback(async () => {
+    const batch = buildBatchCopyText(visibleClips, selectedIds);
+    if (batch.count === 0) return;
+    await Clipboard.setStringAsync(batch.text);
+    triggerHapticSuccess(hapticsEnabled);
+    showToast(
+      `Copied ${batch.count} ${batch.count === 1 ? 'snippet' : 'snippets'}`,
+      { tone: 'success' }
+    );
+    exitSelectionMode();
+  }, [exitSelectionMode, hapticsEnabled, selectedIds, showToast, visibleClips]);
+
+  const handleBatchSavePhotos = useCallback(async () => {
+    if (savableImages.length === 0 || savingPhotos) return;
+    setSavingPhotos(true);
+    try {
+      const perm = await MediaLibrary.requestPermissionsAsync(true, ['photo']);
+      if (!perm.granted) {
+        showToast('Photos permission required to save', { tone: 'warning' });
+        return;
+      }
+      let saved = 0;
+      for (const clip of savableImages) {
+        const uri = clip.localFullUri ?? (await ensureImageLoaded(clip.id, 'full'));
+        if (uri) {
+          await MediaLibrary.Asset.create(uri);
+          saved += 1;
+        }
+      }
+      triggerHapticSuccess(hapticsEnabled);
+      showToast(
+        saved > 0
+          ? `Saved ${saved} ${saved === 1 ? 'photo' : 'photos'} to Photos`
+          : 'No photos ready to save',
+        { tone: saved > 0 ? 'success' : 'warning' }
+      );
+      exitSelectionMode();
+    } catch {
+      triggerHapticError(hapticsEnabled);
+      showToast('Could not save selected photos', { tone: 'danger' });
+    } finally {
+      setSavingPhotos(false);
+    }
+  }, [ensureImageLoaded, exitSelectionMode, hapticsEnabled, savableImages, savingPhotos, showToast]);
+
+  const handleBatchDeleteSelected = useCallback(async () => {
+    const ids = visibleClips
+      .filter((c) => selectedIds.has(c.id))
+      .map((c) => c.id);
+    if (ids.length === 0) return;
+    triggerHapticWarning(hapticsEnabled);
+    const count = await deleteClips(ids);
+    showToast(`Deleted ${count} ${count === 1 ? 'snippet' : 'snippets'}`, {
+      tone: 'default',
+    });
+    exitSelectionMode();
+  }, [deleteClips, exitSelectionMode, hapticsEnabled, selectedIds, showToast, visibleClips]);
 
   const handleCopy = useCallback(
     async (clip: LocalClip) => {
@@ -167,6 +280,9 @@ export default function VaultScreen() {
       <ClipCard
         clip={item}
         accent={accent}
+        selectionMode={selectionMode}
+        selected={selectedIds.has(item.id)}
+        onToggleSelect={handleToggleSelectClip}
         onCopy={(c) => void handleCopy(c)}
         onCopyOtp={(code) => void handleCopyOtp(code)}
         onCopyImage={(c) => void handleCopyImage(c)}
@@ -189,8 +305,11 @@ export default function VaultScreen() {
       handleDelete,
       handleOpenDetail,
       handleRequestThumb,
+      handleToggleSelectClip,
       hapticsEnabled,
       lockSessionId,
+      selectedIds,
+      selectionMode,
       showToast,
       togglePin,
     ]
@@ -208,15 +327,45 @@ export default function VaultScreen() {
         >
           <View style={styles.titleRow}>
             <Text style={styles.title}>Vault</Text>
-            <View
-              style={[
-                styles.countPill,
-                { backgroundColor: accent.tint, borderColor: accent.border },
-              ]}
-            >
-              <Text style={[styles.countText, { color: accent.text }]}>
-                {pinnedClips.length} pinned
-              </Text>
+            <View style={styles.titleActions}>
+              {visibleClips.length > 0 || selectionMode ? (
+                <Pressable
+                  onPress={() => {
+                    triggerHapticLight(hapticsEnabled);
+                    if (selectionMode) exitSelectionMode();
+                    else setSelectionMode(true);
+                  }}
+                  accessibilityLabel={selectionMode ? 'Exit selection mode' : 'Select snippets'}
+                  style={({ pressed }) => [
+                    styles.selectPill,
+                    selectionMode && {
+                      backgroundColor: accent.tint,
+                      borderColor: accent.border,
+                    },
+                    { opacity: pressed ? 0.72 : 1 },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.selectPillText,
+                      { color: selectionMode ? accent.text : OLED.textSecondary },
+                    ]}
+                  >
+                    {selectionMode ? 'Done' : 'Select'}
+                  </Text>
+                </Pressable>
+              ) : null}
+
+              <View
+                style={[
+                  styles.countPill,
+                  { backgroundColor: accent.tint, borderColor: accent.border },
+                ]}
+              >
+                <Text style={[styles.countText, { color: accent.text }]}>
+                  {pinnedClips.length} pinned
+                </Text>
+              </View>
             </View>
           </View>
 
@@ -310,7 +459,12 @@ export default function VaultScreen() {
         ListFooterComponent={undefined}
         contentContainerStyle={[
           styles.listContent,
-          { paddingBottom: TAB_BAR_BOTTOM_CLEARANCE + insets.bottom },
+          {
+            paddingBottom:
+              TAB_BAR_BOTTOM_CLEARANCE +
+              insets.bottom +
+              (selectionMode ? 116 : 0),
+          },
         ]}
         ItemSeparatorComponent={ListSeparator}
         showsVerticalScrollIndicator={false}
@@ -343,6 +497,20 @@ export default function VaultScreen() {
             }
           />
         }
+      />
+
+      <BatchActionBar
+        visible={selectionMode}
+        selectedCount={selectedVisibleCount}
+        totalCount={visibleClips.length}
+        copyableTextCount={copyableTextCount}
+        savableImageCount={savableImages.length}
+        savingPhotos={savingPhotos}
+        accent={accent}
+        onToggleSelectAll={handleToggleSelectAll}
+        onCopyAll={() => void handleBatchCopyAll()}
+        onSaveAllPhotos={() => void handleBatchSavePhotos()}
+        onDeleteSelected={() => void handleBatchDeleteSelected()}
       />
 
       {editingClip ? (
@@ -388,6 +556,23 @@ const styles = StyleSheet.create({
     fontSize: 20,
     fontWeight: '800',
     letterSpacing: -0.4,
+  },
+  titleActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  selectPill: {
+    paddingHorizontal: 11,
+    paddingVertical: 4,
+    borderRadius: RADII.pill,
+    backgroundColor: 'rgba(255, 255, 255, 0.06)',
+    borderWidth: 1,
+    borderColor: OLED.subtleBorder,
+  },
+  selectPillText: {
+    fontSize: 12,
+    fontWeight: '700',
   },
   countPill: {
     paddingHorizontal: 10,

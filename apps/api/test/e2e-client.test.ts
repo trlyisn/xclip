@@ -231,5 +231,15 @@ describe('End-to-End @xclip/shared XclipApiClient + WebCrypto <-> @xclip/api', (
       blobAad(iphoneKeys.vaultId, imgClipId, 'full'),
     );
     expect(decImageBytes).toEqual(rawImageBytes);
+
+    // 6. Verify minimal public /health + authenticated /storage via real XclipApiClient
+    const health = await desktopApi.health();
+    expect(health).toEqual({ ok: true, version: '1.0.0' });
+    const storage = await desktopApi.getStorageStatus();
+    expect(storage).toEqual({
+      usedBytes: encBlob.byteLength,
+      maxBytes: 5_368_709_120,
+      singleTenant: true,
+    });
   });
 });

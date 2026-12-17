@@ -75,6 +75,7 @@ export function FloatingGlassTabBar({
       <LiquidGlassSurface
         borderRadius={RADII.pill}
         borderColor={OLED.specularBorder}
+        tintColor="rgba(14, 14, 22, 0.28)"
         intensity={64}
         interactive
         style={styles.capsule}

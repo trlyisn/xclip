@@ -1,8 +1,15 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { encodeQrPairing, formatRecoveryKey } from '@xclip/shared';
+import {
+  BRAND,
+  encodeQrPairing,
+  formatRecoveryKey,
+  type CfAccessCredentials,
+} from '@xclip/shared';
 import QRCode from 'qrcode';
 import {
   Check,
+  ChevronDown,
+  ChevronUp,
   Copy,
   Eye,
   EyeOff,
@@ -10,8 +17,10 @@ import {
   Loader2,
   QrCode,
   RefreshCw,
+  Shield,
   ShieldCheck,
   Smartphone,
+  Trash2,
   X,
 } from 'lucide-react';
 import { copyTextToClipboard } from '../utils/clipboard';
@@ -26,6 +35,8 @@ interface PairModalProps {
   open: boolean;
   serverUrl: string;
   vaultKeyB64: string;
+  cfAccess: CfAccessCredentials | null;
+  onSaveCfAccess: (creds: CfAccessCredentials | null) => void;
   onGeneratePairingCode: () => Promise<ActivePairingSession>;
   onClose: () => void;
 }
@@ -36,12 +47,18 @@ export const PairModal: React.FC<PairModalProps> = ({
   open,
   serverUrl,
   vaultKeyB64,
+  cfAccess,
+  onSaveCfAccess,
   onGeneratePairingCode,
   onClose,
 }) => {
   const [tab, setTab] = useState<PairTab>('qr');
   const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
   const [qrError, setQrError] = useState<string | null>(null);
+
+  const [cfPanelOpen, setCfPanelOpen] = useState(false);
+  const [cfIdDraft, setCfIdDraft] = useState('');
+  const [cfSecretDraft, setCfSecretDraft] = useState('');
 
   const [session, setSession] = useState<ActivePairingSession | null>(null);
   const [generating, setGenerating] = useState(false);
@@ -51,14 +68,25 @@ export const PairModal: React.FC<PairModalProps> = ({
   const [revealKey, setRevealKey] = useState(false);
   const [copiedLabel, setCopiedLabel] = useState<string | null>(null);
 
+  const hasCfAccess = Boolean(cfAccess?.clientId && cfAccess?.clientSecret);
+
   const qrUri = useMemo(() => {
     if (!vaultKeyB64 || !serverUrl) return '';
     try {
-      return encodeQrPairing({ serverUrl, vaultKeyB64 });
+      return encodeQrPairing({
+        serverUrl,
+        vaultKeyB64,
+        ...(cfAccess?.clientId && cfAccess?.clientSecret
+          ? {
+              cfAccessClientId: cfAccess.clientId,
+              cfAccessClientSecret: cfAccess.clientSecret,
+            }
+          : {}),
+      });
     } catch {
       return '';
     }
-  }, [serverUrl, vaultKeyB64]);
+  }, [serverUrl, vaultKeyB64, cfAccess]);
 
   const recoveryKey = useMemo(() => {
     if (!vaultKeyB64) return '';
@@ -68,6 +96,12 @@ export const PairModal: React.FC<PairModalProps> = ({
       return '';
     }
   }, [vaultKeyB64]);
+
+  useEffect(() => {
+    if (!open) return;
+    setCfIdDraft(cfAccess?.clientId ?? '');
+    setCfSecretDraft(cfAccess?.clientSecret ?? '');
+  }, [open, cfAccess]);
 
   useEffect(() => {
     if (!open || !qrUri) return;
@@ -114,6 +148,7 @@ export const PairModal: React.FC<PairModalProps> = ({
     if (!open) {
       setRevealKey(false);
       setCopiedLabel(null);
+      setCfPanelOpen(false);
     }
   }, [open]);
 
@@ -123,6 +158,15 @@ export const PairModal: React.FC<PairModalProps> = ({
     await copyTextToClipboard(text);
     setCopiedLabel(label);
     window.setTimeout(() => setCopiedLabel((curr) => (curr === label ? null : curr)), 1800);
+  };
+
+  const handleSaveCf = (e: React.FormEvent) => {
+    e.preventDefault();
+    const ci = cfIdDraft.trim();
+    const cs = cfSecretDraft.trim();
+    if (!ci || !cs) return;
+    onSaveCfAccess({ clientId: ci, clientSecret: cs });
+    setCfPanelOpen(false);
   };
 
   const handleGenerateCode = async () => {
@@ -150,7 +194,7 @@ export const PairModal: React.FC<PairModalProps> = ({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="glass-modal w-full max-w-lg rounded-3xl p-6 text-zinc-100">
+      <div className="glass-modal max-h-[92vh] w-full max-w-lg overflow-y-auto rounded-3xl p-6 text-zinc-100">
         {/* Header */}
         <div className="flex items-center justify-between border-b border-white/10 pb-4">
           <div className="flex items-center gap-2.5">
@@ -232,14 +276,124 @@ export const PairModal: React.FC<PairModalProps> = ({
             </div>
 
             <p className="mt-4 max-w-sm text-xs leading-relaxed text-zinc-400">
-              Open <strong className="text-zinc-200">xclip.lol</strong> on your iPhone, tap{' '}
-              <strong className="text-zinc-200">Scan QR Code</strong>, and point the camera here.
-              Both your server URL and vault key configure automatically.
+              Open <strong className="text-zinc-200">{BRAND.displayName}</strong> on your iPhone,
+              tap <strong className="text-zinc-200">Scan QR Code</strong>, and point the camera
+              here. Server URL, vault key{hasCfAccess ? ', and Cloudflare Access token' : ''} configure automatically.
             </p>
 
-            <div className="mt-3 inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.04] px-3 py-1 font-mono text-[11px] text-zinc-400">
-              <ShieldCheck className="h-3.5 w-3.5" style={{ color: 'var(--accent-primary)' }} />
-              {serverUrl}
+            {/* Status Pill */}
+            <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+              {hasCfAccess ? (
+                <span
+                  data-testid="qr-cf-access-pill"
+                  className="inline-flex items-center gap-1.5 rounded-full border border-emerald-400/35 bg-emerald-500/15 px-3 py-1 text-[11px] font-medium text-emerald-200"
+                >
+                  <ShieldCheck className="h-3.5 w-3.5 text-emerald-300" />
+                  URL + E2EE Key + CF Access Token
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.04] px-3 py-1 font-mono text-[11px] text-zinc-400">
+                  <ShieldCheck className="h-3.5 w-3.5" style={{ color: 'var(--accent-primary)' }} />
+                  {serverUrl}
+                </span>
+              )}
+            </div>
+
+            {/* Collapsible Cloudflare Access Token Panel */}
+            <div className="mt-4 w-full rounded-2xl border border-white/10 bg-white/[0.03] text-left">
+              <button
+                type="button"
+                onClick={() => setCfPanelOpen((o) => !o)}
+                aria-expanded={cfPanelOpen}
+                className="flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-xs font-medium text-zinc-300 transition-colors hover:text-white"
+              >
+                <span className="inline-flex items-center gap-2">
+                  <Shield
+                    className="h-3.5 w-3.5"
+                    style={{ color: hasCfAccess ? '#34d399' : 'var(--accent-text)' }}
+                  />
+                  {hasCfAccess
+                    ? 'Cloudflare Access Token (embedded in QR)'
+                    : 'Add CF Access token for iPhone pairing'}
+                </span>
+                {cfPanelOpen ? (
+                  <ChevronUp className="h-3.5 w-3.5 text-zinc-400" />
+                ) : (
+                  <ChevronDown className="h-3.5 w-3.5 text-zinc-400" />
+                )}
+              </button>
+
+              {cfPanelOpen && (
+                <form
+                  onSubmit={handleSaveCf}
+                  className="space-y-2.5 border-t border-white/[0.08] p-3.5"
+                >
+                  <p className="text-[11px] leading-relaxed text-zinc-400">
+                    Paste your Cloudflare Zero Trust Service Token once. Saved only in this browser
+                    and embedded straight into the QR &amp; 10-char code for 1-scan iPhone setup.
+                  </p>
+                  <div>
+                    <label
+                      htmlFor="pair-cf-client-id"
+                      className="mb-1 block text-[11px] font-medium text-zinc-400"
+                    >
+                      CF-Access-Client-Id
+                    </label>
+                    <input
+                      id="pair-cf-client-id"
+                      type="text"
+                      autoComplete="off"
+                      spellCheck={false}
+                      value={cfIdDraft}
+                      onChange={(e) => setCfIdDraft(e.target.value)}
+                      placeholder="xxxxxxxxxxxxxxxx.access"
+                      className="w-full rounded-xl border border-white/10 bg-black/55 px-3 py-2 font-mono text-xs text-white placeholder-zinc-600 focus:border-[var(--accent-border)] focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="pair-cf-client-secret"
+                      className="mb-1 block text-[11px] font-medium text-zinc-400"
+                    >
+                      CF-Access-Client-Secret
+                    </label>
+                    <input
+                      id="pair-cf-client-secret"
+                      type="password"
+                      autoComplete="off"
+                      value={cfSecretDraft}
+                      onChange={(e) => setCfSecretDraft(e.target.value)}
+                      placeholder="Paste service token secret…"
+                      className="w-full rounded-xl border border-white/10 bg-black/55 px-3 py-2 font-mono text-xs text-white placeholder-zinc-600 focus:border-[var(--accent-border)] focus:outline-none"
+                    />
+                  </div>
+                  <div className="flex items-center justify-between gap-2 pt-1">
+                    {hasCfAccess ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onSaveCfAccess(null);
+                          setCfIdDraft('');
+                          setCfSecretDraft('');
+                        }}
+                        className="inline-flex items-center gap-1 rounded-xl border border-rose-500/30 bg-rose-500/12 px-2.5 py-1.5 text-xs font-medium text-rose-200 hover:bg-rose-500/25"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                        Clear
+                      </button>
+                    ) : (
+                      <span />
+                    )}
+                    <button
+                      type="submit"
+                      disabled={!cfIdDraft.trim() || !cfSecretDraft.trim()}
+                      className="accent-btn rounded-xl px-3.5 py-1.5 text-xs font-semibold disabled:opacity-40"
+                    >
+                      Save &amp; Update QR
+                    </button>
+                  </div>
+                </form>
+              )}
             </div>
           </div>
         )}
@@ -250,6 +404,7 @@ export const PairModal: React.FC<PairModalProps> = ({
             <p className="text-xs leading-relaxed text-zinc-400">
               Generate a one-time 10-character pairing code protected by PBKDF2-SHA256 (300,000
               iterations) and AES-256-GCM. Valid for 120 seconds or 3 failed attempts.
+              {hasCfAccess && ' Includes your Cloudflare Access token inside the encrypted payload.'}
             </p>
 
             {session ? (

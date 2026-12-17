@@ -69,9 +69,35 @@ export default function PairScreen() {
   const [pairCode, setPairCode] = useState('');
   const [recoveryKey, setRecoveryKey] = useState('');
   const [deviceName, setDeviceName] = useState('iPhone');
+  const [accessExpanded, setAccessExpanded] = useState(false);
+  const [cfClientId, setCfClientId] = useState('');
+  const [cfClientSecret, setCfClientSecret] = useState('');
+  const [bootstrapSecret, setBootstrapSecret] = useState('');
   const [cameraDenied, setCameraDenied] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const buildConnectOptions = useCallback(() => {
+    const ci = cfClientId.trim();
+    const cs = cfClientSecret.trim();
+    const bs = bootstrapSecret.trim();
+    return {
+      ...(ci && cs ? { cfAccess: { clientId: ci, clientSecret: cs } } : {}),
+      ...(bs ? { bootstrapSecret: bs } : {}),
+    };
+  }, [bootstrapSecret, cfClientId, cfClientSecret]);
+
+  const formatPairingError = useCallback((err: unknown, fallback: string): string => {
+    if (err instanceof XclipApiError && err.code === 'CF_ACCESS_REQUIRED') {
+      setAccessExpanded(true);
+      return 'Cloudflare Access blocked this request. Enter your Service Token below or scan the Desktop Pair QR.';
+    }
+    if (err instanceof XclipApiError && err.code === 'BOOTSTRAP_SECRET_REQUIRED') {
+      setAccessExpanded(true);
+      return 'Server Setup Secret required to register the owner vault.';
+    }
+    return err instanceof Error ? err.message : fallback;
+  }, []);
 
   const qrHandledRef = useRef(false);
 
@@ -96,12 +122,12 @@ export default function PairScreen() {
       } catch (err) {
         qrHandledRef.current = false;
         triggerHapticError(hapticsEnabled);
-        setError(err instanceof Error ? err.message : 'Invalid pairing QR code');
+        setError(formatPairingError(err, 'Invalid pairing QR code'));
       } finally {
         setBusy(false);
       }
     },
-    [busy, deviceName, finishSuccess, hapticsEnabled, pairWithQrUri]
+    [busy, deviceName, finishSuccess, formatPairingError, hapticsEnabled, pairWithQrUri]
   );
 
   // Auto-handle deep-linked cvpair://v1 URI if passed via route param
@@ -120,7 +146,12 @@ export default function PairScreen() {
     setBusy(true);
     setError(null);
     try {
-      await pairWithCode(serverUrl, pairCode, deviceName.trim() || 'iPhone');
+      await pairWithCode(
+        serverUrl,
+        pairCode,
+        deviceName.trim() || 'iPhone',
+        buildConnectOptions()
+      );
       finishSuccess('Device paired securely');
     } catch (err) {
       triggerHapticError(hapticsEnabled);
@@ -133,7 +164,7 @@ export default function PairScreen() {
       } else if (err instanceof XclipApiError && err.status === 410) {
         setError('Pairing code expired or burned. Generate a fresh code on desktop.');
       } else {
-        setError(err instanceof Error ? err.message : 'Pairing failed');
+        setError(formatPairingError(err, 'Pairing failed'));
       }
     } finally {
       setBusy(false);
@@ -144,11 +175,15 @@ export default function PairScreen() {
     setBusy(true);
     setError(null);
     try {
-      await createNewVault(serverUrl, deviceName.trim() || 'iPhone');
+      await createNewVault(
+        serverUrl,
+        deviceName.trim() || 'iPhone',
+        buildConnectOptions()
+      );
       finishSuccess('Encrypted vault created');
     } catch (err) {
       triggerHapticError(hapticsEnabled);
-      setError(err instanceof Error ? err.message : 'Could not create vault');
+      setError(formatPairingError(err, 'Could not create vault'));
     } finally {
       setBusy(false);
     }
@@ -165,12 +200,13 @@ export default function PairScreen() {
       await restoreFromRecoveryKey(
         serverUrl,
         recoveryKey,
-        deviceName.trim() || 'iPhone'
+        deviceName.trim() || 'iPhone',
+        buildConnectOptions()
       );
       finishSuccess('Vault restored from Recovery Key');
     } catch (err) {
       triggerHapticError(hapticsEnabled);
-      setError(err instanceof Error ? err.message : 'Invalid recovery key');
+      setError(formatPairingError(err, 'Invalid recovery key'));
     } finally {
       setBusy(false);
     }
@@ -296,7 +332,7 @@ export default function PairScreen() {
               <View style={styles.modeBlock}>
                 <Text style={styles.blockTitle}>Scan Desktop Pairing QR</Text>
                 <Text style={styles.blockSub}>
-                  Open {BRAND.displayName} on desktop, click “Pair iPhone”, and point your camera at the QR code. Server URL and encryption key configure automatically.
+                  Open {BRAND.displayName} on desktop, click “Pair iPhone”, and point your camera at the QR code. Server URL, encryption key, and Cloudflare Access token configure automatically.
                 </Text>
 
                 <View style={styles.scannerBox}>
@@ -516,6 +552,65 @@ export default function PairScreen() {
               </View>
             ) : null}
 
+            {mode !== 'qr' ? (
+              <View style={styles.accessSection}>
+                <Pressable
+                  onPress={() => setAccessExpanded((v) => !v)}
+                  style={styles.accessToggle}
+                >
+                  <View style={styles.accessToggleLeft}>
+                    <Ionicons
+                      name="shield-outline"
+                      size={15}
+                      color={accent.text}
+                    />
+                    <Text style={styles.accessToggleText}>
+                      Cloudflare Access &amp; Setup Secret
+                    </Text>
+                  </View>
+                  <Ionicons
+                    name={accessExpanded ? 'chevron-up' : 'chevron-down'}
+                    size={16}
+                    color={OLED.textTertiary}
+                  />
+                </Pressable>
+
+                {accessExpanded ? (
+                  <View style={styles.accessFields}>
+                    <TextInput
+                      value={cfClientId}
+                      onChangeText={setCfClientId}
+                      autoCapitalize="none"
+                      autoCorrect={false}
+                      placeholder="CF-Access-Client-Id (optional)"
+                      placeholderTextColor={OLED.textTertiary}
+                      style={[styles.input, styles.monoInput]}
+                    />
+                    <TextInput
+                      value={cfClientSecret}
+                      onChangeText={setCfClientSecret}
+                      autoCapitalize="none"
+                      autoCorrect={false}
+                      secureTextEntry
+                      placeholder="CF-Access-Client-Secret (optional)"
+                      placeholderTextColor={OLED.textTertiary}
+                      style={[styles.input, styles.monoInput]}
+                    />
+                    <TextInput
+                      value={bootstrapSecret}
+                      onChangeText={setBootstrapSecret}
+                      autoCapitalize="none"
+                      autoCorrect={false}
+                      secureTextEntry
+                      placeholder="Server Setup Secret (optional, first vault)"
+                      placeholderTextColor={OLED.textTertiary}
+                      style={[styles.input, styles.monoInput]}
+                    />
+                  </View>
+                ) : null}
+              </View>
+            ) : null}
+
             {error ? <Text style={styles.errorText}>{error}</Text> : null}
           </LiquidGlassSurface>
         </ScrollView>
@@ -721,5 +816,35 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '600',
     marginTop: 4,
+  },
+  accessSection: {
+    marginTop: 4,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: OLED.subtleBorder,
+    paddingTop: SPACING.sm,
+    gap: SPACING.sm,
+  },
+  accessToggle: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: 4,
+  },
+  accessToggleLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  accessToggleText: {
+    color: OLED.textSecondary,
+    fontSize: 12.5,
+    fontWeight: '600',
+  },
+  accessFields: {
+    gap: SPACING.xs,
+  },
+  monoInput: {
+    fontFamily: FONTS.mono,
+    fontSize: 12.5,
   },
 });

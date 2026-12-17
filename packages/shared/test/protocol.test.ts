@@ -38,7 +38,8 @@ describe('protocol constants & brand separation', () => {
     expect(DOMAIN_PAIR_AAD_PREFIX).toBe('cv:pair:v1:');
     expect(QR_PAIR_PREFIX).toBe('cvpair://v1');
     expect(DOMAIN_VAULT_ID).not.toContain(BRAND.slug);
-    expect(BRAND.displayName).toBe('xclip.lol');
+    expect(BRAND.displayName).toBe('xclip');
+    expect(BRAND.domain).toBe('xclip.lol');
     expect(BRAND.bundleId).toBe('lol.xclip.app');
     expect(BRAND.workerName).toBe('xclip-lol');
     expect(BRAND.r2BucketName).toBe('xclip-blobs');
@@ -103,15 +104,31 @@ describe('Crockford Base32 & recovery keys', () => {
 describe('QR pairing URI & 10-char pairing code', () => {
   const sampleKeyB64 = base64urlEncode(new Uint8Array(32).fill(0x42));
 
-  it('encodes and decodes cvpair://v1 QR URI cleanly', () => {
+  it('encodes and decodes cvpair://v1 QR URI cleanly (with and without CF Access credentials)', () => {
     const uri = encodeQrPairing({
       serverUrl: 'https://xclip.lol/',
       vaultKeyB64: sampleKeyB64,
     });
     expect(uri.startsWith('cvpair://v1?u=')).toBe(true);
+    expect(uri).not.toContain('&ci=');
     expect(decodeQrPairing(uri)).toEqual({
       serverUrl: 'https://xclip.lol',
       vaultKeyB64: sampleKeyB64,
+    });
+
+    const uriWithAccess = encodeQrPairing({
+      serverUrl: 'https://xclip.lol/',
+      vaultKeyB64: sampleKeyB64,
+      cfAccessClientId: 'id-123.access',
+      cfAccessClientSecret: 'sec-456+abc/def=',
+    });
+    expect(uriWithAccess).toContain('&ci=');
+    expect(uriWithAccess).toContain('&cs=');
+    expect(decodeQrPairing(uriWithAccess)).toEqual({
+      serverUrl: 'https://xclip.lol',
+      vaultKeyB64: sampleKeyB64,
+      cfAccessClientId: 'id-123.access',
+      cfAccessClientSecret: 'sec-456+abc/def=',
     });
   });
 

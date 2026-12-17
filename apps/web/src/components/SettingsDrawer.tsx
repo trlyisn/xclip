@@ -3,6 +3,7 @@ import {
   ACCENT_IDS,
   ACCENT_THEMES,
   type AccentId,
+  type CfAccessCredentials,
   type DeviceRecord,
   type VaultSettings,
 } from '@xclip/shared';
@@ -19,13 +20,14 @@ import {
   Palette,
   RefreshCw,
   Shield,
+  ShieldCheck,
   Smartphone,
   Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
 import type { ImageQualityPreset } from '../utils/image';
-import { formatBytes, formatRelativeTime, TTL_PRESETS } from '../utils/time';
+import { formatBytes, formatPlatformLabel, formatRelativeTime, TTL_PRESETS } from '../utils/time';
 
 type SettingsSection = 'summary' | 'devices' | 'retention' | 'appearance' | 'data';
 
@@ -37,6 +39,7 @@ interface SettingsDrawerProps {
   devices: DeviceRecord[];
   devicesLoading: boolean;
   vaultSettings: VaultSettings;
+  cfAccess: CfAccessCredentials | null;
   accentId: AccentId;
   auroraEnabled: boolean;
   imageQuality: ImageQualityPreset;
@@ -46,6 +49,7 @@ interface SettingsDrawerProps {
   onRefreshDevices: () => Promise<void>;
   onRevokeDevice: (deviceId: string) => Promise<void>;
   onRotateVaultKey: () => Promise<void>;
+  onSaveCfAccess: (creds: CfAccessCredentials | null) => void;
   onUpdateDefaultTtl: (ttlMs: number | null) => Promise<void>;
   onSetAccent: (accent: AccentId) => void;
   onToggleAurora: (enabled: boolean) => void;
@@ -69,6 +73,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
   devices,
   devicesLoading,
   vaultSettings,
+  cfAccess,
   accentId,
   auroraEnabled,
   imageQuality,
@@ -78,6 +83,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
   onRefreshDevices,
   onRevokeDevice,
   onRotateVaultKey,
+  onSaveCfAccess,
   onUpdateDefaultTtl,
   onSetAccent,
   onToggleAurora,
@@ -94,14 +100,22 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
   const [savingTtl, setSavingTtl] = useState(false);
   const [clearingCache, setClearingCache] = useState(false);
 
+  const [cfIdDraft, setCfIdDraft] = useState('');
+  const [cfSecretDraft, setCfSecretDraft] = useState('');
+  const [editingCf, setEditingCf] = useState(false);
+
   useEffect(() => {
     if (!open) {
       setSection('summary');
       setConfirmRotate(false);
       setConfirmWipe(false);
       setRevokingId(null);
+      setEditingCf(false);
+    } else {
+      setCfIdDraft(cfAccess?.clientId ?? '');
+      setCfSecretDraft(cfAccess?.clientSecret ?? '');
     }
-  }, [open]);
+  }, [open, cfAccess]);
 
   useEffect(() => {
     if (open && section === 'devices') {
@@ -111,6 +125,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
 
   if (!open) return null;
 
+  const hasCfAccess = Boolean(cfAccess?.clientId && cfAccess?.clientSecret);
   const currentTtlLabel =
     TTL_PRESETS.find((p) => p.value === vaultSettings.defaultTtlMs)?.label ?? '7 days';
   const currentTheme = ACCENT_THEMES[accentId];
@@ -121,6 +136,15 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
     retention: 'Retention',
     appearance: 'Appearance',
     data: 'About & Data',
+  };
+
+  const handleSaveCf = (e: React.FormEvent) => {
+    e.preventDefault();
+    const ci = cfIdDraft.trim();
+    const cs = cfSecretDraft.trim();
+    if (!ci || !cs) return;
+    onSaveCfAccess({ clientId: ci, clientSecret: cs });
+    setEditingCf(false);
   };
 
   return (
@@ -144,6 +168,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                   setSection('summary');
                   setConfirmRotate(false);
                   setConfirmWipe(false);
+                  setEditingCf(false);
                 }}
                 aria-label="Back to settings overview"
                 className="flex h-8 w-8 items-center justify-center rounded-full text-zinc-300 hover:bg-white/10 hover:text-white"
@@ -175,7 +200,9 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                 {
                   id: 'devices' as const,
                   title: 'Vault & Devices',
-                  subtitle: `${devices.length || 1} paired ${devices.length === 1 ? 'device' : 'devices'} · key rotation`,
+                  subtitle: `${devices.length || 1} paired ${devices.length === 1 ? 'device' : 'devices'} · ${
+                    hasCfAccess ? 'CF Access active' : 'key rotation'
+                  }`,
                   icon: <Shield className="h-4 w-4" />,
                 },
                 {
@@ -240,7 +267,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
 
           {/* Section 1: Vault & Devices */}
           {section === 'devices' && (
-            <div className="space-y-6">
+            <div className="space-y-5">
               <div>
                 <div className="mb-3 flex items-center justify-between">
                   <h3 className="text-xs font-semibold tracking-wider text-zinc-400 uppercase">
@@ -286,7 +313,8 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                                 )}
                               </div>
                               <p className="text-xs text-zinc-400">
-                                Active {formatRelativeTime(dev.lastSeenAt)}
+                                {formatPlatformLabel(dev.platform)} · Active{' '}
+                                {formatRelativeTime(dev.lastSeenAt)}
                               </p>
                             </div>
                           </div>
@@ -312,6 +340,117 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                       );
                     })}
                   </div>
+                )}
+              </div>
+
+              {/* Cloudflare Zero Trust Access Service Token */}
+              <div className="rounded-2xl border border-white/12 bg-white/[0.04] p-4">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <ShieldCheck
+                      className="h-4 w-4"
+                      style={{ color: hasCfAccess ? '#34d399' : 'var(--accent-text)' }}
+                    />
+                    <h3 className="text-sm font-semibold text-white">Cloudflare Access</h3>
+                  </div>
+                  {hasCfAccess && (
+                    <span className="rounded-full border border-emerald-400/35 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-200">
+                      Active
+                    </span>
+                  )}
+                </div>
+
+                <p className="mt-1.5 text-xs leading-relaxed text-zinc-400">
+                  Save your Cloudflare Zero Trust Service Token locally so pairing QR codes and
+                  10-character codes configure iPhone automatically. Never synced as clip data.
+                </p>
+
+                {!editingCf ? (
+                  <div className="mt-3.5 flex flex-wrap items-center justify-between gap-2">
+                    {hasCfAccess ? (
+                      <span className="truncate font-mono text-[11px] text-zinc-300">
+                        ID: {cfAccess!.clientId.slice(0, 14)}…
+                      </span>
+                    ) : (
+                      <span className="text-xs text-zinc-500">Not configured</span>
+                    )}
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setEditingCf(true)}
+                        className="rounded-xl border border-white/12 bg-white/[0.06] px-3 py-1.5 text-xs font-medium text-white hover:bg-white/[0.12]"
+                      >
+                        {hasCfAccess ? 'Update Token' : 'Add Service Token'}
+                      </button>
+                      {hasCfAccess && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onSaveCfAccess(null);
+                            setCfIdDraft('');
+                            setCfSecretDraft('');
+                          }}
+                          className="rounded-xl border border-rose-500/30 bg-rose-500/12 px-2.5 py-1.5 text-xs font-medium text-rose-200 hover:bg-rose-500/25"
+                        >
+                          Clear
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ) : (
+                  <form onSubmit={handleSaveCf} className="mt-3.5 space-y-2.5">
+                    <div>
+                      <label
+                        htmlFor="settings-cf-id"
+                        className="mb-1 block text-[11px] font-medium text-zinc-400"
+                      >
+                        CF-Access-Client-Id
+                      </label>
+                      <input
+                        id="settings-cf-id"
+                        type="text"
+                        autoComplete="off"
+                        spellCheck={false}
+                        value={cfIdDraft}
+                        onChange={(e) => setCfIdDraft(e.target.value)}
+                        placeholder="xxxxxxxxxxxxxxxx.access"
+                        className="w-full rounded-xl border border-white/10 bg-black/55 px-3 py-2 font-mono text-xs text-white placeholder-zinc-600 focus:border-[var(--accent-border)] focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label
+                        htmlFor="settings-cf-secret"
+                        className="mb-1 block text-[11px] font-medium text-zinc-400"
+                      >
+                        CF-Access-Client-Secret
+                      </label>
+                      <input
+                        id="settings-cf-secret"
+                        type="password"
+                        autoComplete="off"
+                        value={cfSecretDraft}
+                        onChange={(e) => setCfSecretDraft(e.target.value)}
+                        placeholder="Paste service token secret…"
+                        className="w-full rounded-xl border border-white/10 bg-black/55 px-3 py-2 font-mono text-xs text-white placeholder-zinc-600 focus:border-[var(--accent-border)] focus:outline-none"
+                      />
+                    </div>
+                    <div className="flex items-center justify-end gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => setEditingCf(false)}
+                        className="rounded-xl border border-white/10 bg-white/5 px-3 py-1.5 text-xs text-zinc-300 hover:bg-white/10"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={!cfIdDraft.trim() || !cfSecretDraft.trim()}
+                        className="accent-btn rounded-xl px-3.5 py-1.5 text-xs font-semibold disabled:opacity-40"
+                      >
+                        Save Token
+                      </button>
+                    </div>
+                  </form>
                 )}
               </div>
 
@@ -564,8 +703,8 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
               <div className="rounded-2xl border border-rose-500/25 bg-rose-500/[0.07] p-4">
                 <h3 className="text-sm font-semibold text-rose-200">Sign Out &amp; Wipe Browser</h3>
                 <p className="mt-1 text-xs leading-relaxed text-rose-200/75">
-                  Removes your vault key and cached clips from this browser. Make sure you have your
-                  Recovery Key or another paired device before signing out.
+                  Removes your vault key, Cloudflare Access token, and cached clips from this
+                  browser. Make sure you have your Recovery Key or another paired device first.
                 </p>
 
                 {!confirmWipe ? (

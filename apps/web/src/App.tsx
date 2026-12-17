@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { BRAND } from '@xclip/shared';
 import { ClipboardPaste, Loader2, QrCode, Search, Sparkles, X } from 'lucide-react';
 import { AuroraCanvas } from './components/AuroraCanvas';
+import { BatchToolbar } from './components/BatchToolbar';
 import { ClipCard } from './components/ClipCard';
 import { ClipEditorModal } from './components/ClipEditorModal';
 import { DropOverlay } from './components/DropOverlay';
@@ -27,6 +28,7 @@ const ALLOWED_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp']);
 export const App: React.FC = () => {
   const status = useAppStore((s) => s.status);
   const credentials = useAppStore((s) => s.credentials);
+  const cfAccess = useAppStore((s) => s.cfAccess);
   const clips = useAppStore((s) => s.clips);
   const devices = useAppStore((s) => s.devices);
   const devicesLoading = useAppStore((s) => s.devicesLoading);
@@ -59,6 +61,7 @@ export const App: React.FC = () => {
   const createNewVault = useAppStore((s) => s.createNewVault);
   const pairWithCode = useAppStore((s) => s.pairWithCode);
   const restoreFromRecoveryKey = useAppStore((s) => s.restoreFromRecoveryKey);
+  const saveCfAccess = useAppStore((s) => s.saveCfAccess);
   const flushOfflineQueue = useAppStore((s) => s.flushOfflineQueue);
   const syncClips = useAppStore((s) => s.syncClips);
   const captureText = useAppStore((s) => s.captureText);
@@ -70,6 +73,11 @@ export const App: React.FC = () => {
   const consumeBurnClip = useAppStore((s) => s.consumeBurnClip);
   const copyClip = useAppStore((s) => s.copyClip);
   const copyFullClipText = useAppStore((s) => s.copyFullClipText);
+  const copyAllTextClips = useAppStore((s) => s.copyAllTextClips);
+  const downloadClipImage = useAppStore((s) => s.downloadClipImage);
+  const downloadImagesZip = useAppStore((s) => s.downloadImagesZip);
+  const batchTogglePin = useAppStore((s) => s.batchTogglePin);
+  const batchDeleteClips = useAppStore((s) => s.batchDeleteClips);
   const ensureThumbUrl = useAppStore((s) => s.ensureThumbUrl);
   const openLightbox = useAppStore((s) => s.openLightbox);
   const closeLightbox = useAppStore((s) => s.closeLightbox);
@@ -100,12 +108,92 @@ export const App: React.FC = () => {
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const dragDepthRef = useRef(0);
+  const lastSelectedIdxRef = useRef<number | null>(null);
   const [draggingImage, setDraggingImage] = useState(false);
+  const [selectionMode, setSelectionMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [zipBusy, setZipBusy] = useState(false);
+  const [zipProgress, setZipProgress] = useState<string | null>(null);
 
   const visibleClips = useMemo(
     () => filterVisibleClips(clips, activeTab, selectedTag, searchQuery),
     [clips, activeTab, selectedTag, searchQuery],
   );
+
+  const selectedClips = useMemo(
+    () => visibleClips.filter((c) => selectedIds.has(c.id)),
+    [visibleClips, selectedIds],
+  );
+
+  const copyableTextCount = useMemo(
+    () =>
+      visibleClips.filter(
+        (c) => c.kind === 'text' && !c.burnAfterCopy && !c.sealed && Boolean(c.payload?.text),
+      ).length,
+    [visibleClips],
+  );
+
+  const readyImageCount = useMemo(
+    () => visibleClips.filter((c) => c.kind === 'image' && c.blobReady).length,
+    [visibleClips],
+  );
+
+  const selectedTextCount = useMemo(
+    () =>
+      selectedClips.filter(
+        (c) => c.kind === 'text' && !c.burnAfterCopy && !c.sealed && Boolean(c.payload?.text),
+      ).length,
+    [selectedClips],
+  );
+
+  const selectedImageCount = useMemo(
+    () => selectedClips.filter((c) => c.kind === 'image' && c.blobReady).length,
+    [selectedClips],
+  );
+
+  const allVisibleSelected =
+    visibleClips.length > 0 && visibleClips.every((c) => selectedIds.has(c.id));
+
+  const exitSelectionMode = () => {
+    setSelectionMode(false);
+    setSelectedIds(new Set());
+    lastSelectedIdxRef.current = null;
+  };
+
+  const handleToggleSelectClip = (clip: (typeof visibleClips)[number], shiftKey: boolean) => {
+    const clickedIdx = visibleClips.findIndex((c) => c.id === clip.id);
+    if (clickedIdx === -1) return;
+
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (shiftKey && lastSelectedIdxRef.current !== null) {
+        const start = Math.min(lastSelectedIdxRef.current, clickedIdx);
+        const end = Math.max(lastSelectedIdxRef.current, clickedIdx);
+        for (let i = start; i <= end; i++) {
+          const item = visibleClips[i];
+          if (item) next.add(item.id);
+        }
+      } else if (next.has(clip.id)) {
+        next.delete(clip.id);
+      } else {
+        next.add(clip.id);
+      }
+      return next;
+    });
+    lastSelectedIdxRef.current = clickedIdx;
+  };
+
+  const handleBatchDownloadZip = async (targetClips: typeof visibleClips) => {
+    if (zipBusy) return;
+    setZipBusy(true);
+    setZipProgress('Preparing…');
+    try {
+      await downloadImagesZip(targetClips, (label) => setZipProgress(label));
+    } finally {
+      setZipBusy(false);
+      setZipProgress(null);
+    }
+  };
 
   const tagCounts = useMemo(() => extractTagCounts(clips), [clips]);
 
@@ -295,6 +383,13 @@ export const App: React.FC = () => {
           setShortcutsOpen(false);
           return;
         }
+        if (selectionMode) {
+          e.preventDefault();
+          setSelectionMode(false);
+          setSelectedIds(new Set());
+          lastSelectedIdxRef.current = null;
+          return;
+        }
         if (searchQuery || selectedTag) {
           e.preventDefault();
           setSearchQuery('');
@@ -401,6 +496,7 @@ export const App: React.FC = () => {
     pairModalOpen,
     settingsOpen,
     shortcutsOpen,
+    selectionMode,
     searchQuery,
     selectedTag,
     visibleClips,
@@ -436,7 +532,9 @@ export const App: React.FC = () => {
       {status === 'onboarding' && (
         <OnboardingView
           brandName={BRAND.displayName}
+          domain={BRAND.domain}
           tagline={BRAND.tagline}
+          initialCfAccess={cfAccess}
           onCreateVault={createNewVault}
           onPairWithCode={pairWithCode}
           onRestoreRecoveryKey={restoreFromRecoveryKey}
@@ -459,7 +557,10 @@ export const App: React.FC = () => {
             searchQuery={searchQuery}
             searchInputRef={searchInputRef}
             onSearchChange={setSearchQuery}
-            onSelectTab={setActiveTab}
+            onSelectTab={(tab) => {
+              setActiveTab(tab);
+              exitSelectionMode();
+            }}
             onOpenPair={() => setPairModalOpen(true)}
             onOpenCompose={() => setEditorInitial({ mode: 'create' })}
             onOpenSettings={() => setSettingsOpen(true)}
@@ -529,6 +630,43 @@ export const App: React.FC = () => {
               onSelectTag={setSelectedTag}
             />
 
+            {/* Batch Copy All / Download All (.zip) / Multi-Select Toolbar */}
+            <BatchToolbar
+              visibleCount={visibleClips.length}
+              copyableTextCount={copyableTextCount}
+              readyImageCount={readyImageCount}
+              selectionMode={selectionMode}
+              selectedCount={selectedClips.length}
+              selectedTextCount={selectedTextCount}
+              selectedImageCount={selectedImageCount}
+              allSelected={allVisibleSelected}
+              zipBusy={zipBusy}
+              zipProgress={zipProgress}
+              onToggleSelectionMode={() => {
+                if (selectionMode) {
+                  exitSelectionMode();
+                } else {
+                  setSelectionMode(true);
+                }
+              }}
+              onSelectAll={() => setSelectedIds(new Set(visibleClips.map((c) => c.id)))}
+              onClearSelection={() => {
+                setSelectedIds(new Set());
+                lastSelectedIdxRef.current = null;
+              }}
+              onCopyAll={() => void copyAllTextClips(selectionMode ? selectedClips : visibleClips)}
+              onDownloadAllImages={() =>
+                void handleBatchDownloadZip(selectionMode ? selectedClips : visibleClips)
+              }
+              onBatchPin={() => {
+                void batchTogglePin(selectedClips).then(() => exitSelectionMode());
+              }}
+              onBatchDelete={() => {
+                batchDeleteClips(selectedClips);
+                exitSelectionMode();
+              }}
+            />
+
             {/* Clip Feed */}
             {visibleClips.length === 0 ? (
               <div className="mt-8 flex flex-col items-center justify-center rounded-3xl border border-white/[0.08] bg-white/[0.02] px-6 py-16 text-center">
@@ -582,10 +720,14 @@ export const App: React.FC = () => {
                     index={idx}
                     focused={idx === clampedFocusIdx}
                     recentlyCopied={recentlyCopiedId === clip.id}
+                    selectionMode={selectionMode}
+                    selected={selectedIds.has(clip.id)}
                     thumbUrl={thumbUrls[clip.id]}
                     onRequestThumb={(c) => void ensureThumbUrl(c)}
+                    onToggleSelect={handleToggleSelectClip}
                     onCopy={copyClip}
                     onCopyFullText={copyFullClipText}
+                    onDownloadImage={(c) => void downloadClipImage(c)}
                     onConsumeBurn={(c) => void consumeBurnClip(c)}
                     onTogglePin={(c) => void togglePin(c)}
                     onEdit={(c) =>
@@ -614,6 +756,8 @@ export const App: React.FC = () => {
             open={pairModalOpen}
             serverUrl={credentials.serverUrl}
             vaultKeyB64={credentials.vaultKeyB64}
+            cfAccess={cfAccess}
+            onSaveCfAccess={saveCfAccess}
             onGeneratePairingCode={generatePairingCode}
             onClose={() => setPairModalOpen(false)}
           />
@@ -648,6 +792,7 @@ export const App: React.FC = () => {
             devices={devices}
             devicesLoading={devicesLoading}
             vaultSettings={vaultSettings}
+            cfAccess={cfAccess}
             accentId={accentId}
             auroraEnabled={auroraEnabled}
             imageQuality={imageQuality}
@@ -657,6 +802,7 @@ export const App: React.FC = () => {
             onRefreshDevices={loadDevices}
             onRevokeDevice={revokeDevice}
             onRotateVaultKey={rotateVaultKey}
+            onSaveCfAccess={saveCfAccess}
             onUpdateDefaultTtl={updateDefaultTtl}
             onSetAccent={setAccent}
             onToggleAurora={toggleAurora}

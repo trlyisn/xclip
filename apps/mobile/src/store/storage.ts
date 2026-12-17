@@ -22,6 +22,8 @@ export interface StoredVaultCredentials {
   deviceId: string;
   deviceToken: string;
   deviceName: string;
+  cfAccessClientId?: string;
+  cfAccessClientSecret?: string;
 }
 
 export const zustandAsyncStorage = createJSONStorage(() => AsyncStorage);
@@ -41,6 +43,15 @@ export async function readVaultCredentials(): Promise<StoredVaultCredentials | n
     ) {
       return null;
     }
+    const ci =
+      typeof parsed.cfAccessClientId === 'string'
+        ? parsed.cfAccessClientId.trim()
+        : '';
+    const cs =
+      typeof parsed.cfAccessClientSecret === 'string'
+        ? parsed.cfAccessClientSecret.trim()
+        : '';
+
     return {
       version: 1,
       serverUrl: parsed.serverUrl,
@@ -49,6 +60,7 @@ export async function readVaultCredentials(): Promise<StoredVaultCredentials | n
       deviceId: parsed.deviceId,
       deviceToken: parsed.deviceToken,
       deviceName: typeof parsed.deviceName === 'string' ? parsed.deviceName : 'iPhone',
+      ...(ci && cs ? { cfAccessClientId: ci, cfAccessClientSecret: cs } : {}),
     };
   } catch {
     return null;

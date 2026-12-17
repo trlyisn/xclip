@@ -16,6 +16,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { LiquidGlassSurface } from '@/components/LiquidGlassSurface';
 import { isModalAllowed } from '@/services/security/modalGuard';
 import { useSecurityUiStore } from '@/store/useSecurityUiStore';
+import { computeModalSheetGeometry } from '@/utils/sheetLayout';
 import { OLED, RADII, SPACING } from '@/theme/tokens';
 
 export interface GlassModalSheetProps {
@@ -34,6 +35,7 @@ export interface GlassModalSheetProps {
  * Universal Modal Guarded Frosted Sheet.
  * Automatically enforces: visible && !isLocked && openedSession === lockSessionId
  * and wraps content in GestureHandlerRootView for safe RNGH gestures on iOS.
+ * Anchors flush to the bottom edge in portrait with proper flexShrink scroll sizing.
  */
 export function GlassModalSheet({
   visible,
@@ -58,8 +60,11 @@ export function GlassModalSheet({
     lockSessionId,
   });
 
-  const isLandscape = width > height;
-  const maxHeight = Math.round(height * (isLandscape ? 0.92 : 0.86));
+  const geo = computeModalSheetGeometry({
+    width,
+    height,
+    insetBottom: insets.bottom,
+  });
 
   return (
     <Modal
@@ -82,21 +87,25 @@ export function GlassModalSheet({
           behavior={Platform.OS === 'ios' ? 'padding' : undefined}
           style={[
             styles.sheetAnchor,
-            isLandscape ? styles.sheetAnchorLandscape : undefined,
+            geo.isLandscape ? styles.sheetAnchorLandscape : undefined,
           ]}
           pointerEvents="box-none"
         >
           <LiquidGlassSurface
-            borderRadius={RADII.xl}
+            borderRadius={null}
             borderColor={accentBorder ?? OLED.specularBorder}
-            tintColor="rgba(10, 10, 18, 0.84)"
-            intensity={75}
+            tintColor="rgba(10, 10, 18, 0.86)"
+            intensity={78}
             style={[
               styles.sheet,
               {
-                maxHeight,
-                maxWidth: isLandscape ? 580 : 540,
-                marginBottom: Math.max(insets.bottom, SPACING.md),
+                maxHeight: geo.maxHeight,
+                maxWidth: geo.maxWidth,
+                borderTopLeftRadius: geo.borderTopLeftRadius,
+                borderTopRightRadius: geo.borderTopRightRadius,
+                borderBottomLeftRadius: geo.borderBottomLeftRadius,
+                borderBottomRightRadius: geo.borderBottomRightRadius,
+                borderBottomWidth: geo.isLandscape ? 1 : 0,
               },
             ]}
             contentStyle={styles.sheetInner}
@@ -134,15 +143,26 @@ export function GlassModalSheet({
 
             {scrollable ? (
               <ScrollView
-                bounces={false}
+                style={styles.scrollView}
+                bounces
                 keyboardShouldPersistTaps="handled"
-                showsVerticalScrollIndicator={false}
-                contentContainerStyle={styles.scrollContent}
+                showsVerticalScrollIndicator
+                contentContainerStyle={[
+                  styles.scrollContent,
+                  { paddingBottom: geo.scrollPaddingBottom },
+                ]}
               >
                 {children}
               </ScrollView>
             ) : (
-              <View style={styles.staticContent}>{children}</View>
+              <View
+                style={[
+                  styles.staticContent,
+                  { paddingBottom: geo.scrollPaddingBottom },
+                ]}
+              >
+                {children}
+              </View>
             )}
           </LiquidGlassSurface>
         </KeyboardAvoidingView>
@@ -158,22 +178,27 @@ const styles = StyleSheet.create({
   },
   backdrop: {
     ...StyleSheet.absoluteFill,
-    backgroundColor: 'rgba(0, 0, 0, 0.72)',
+    backgroundColor: 'rgba(0, 0, 0, 0.78)',
   },
   sheetAnchor: {
     width: '100%',
     alignItems: 'center',
-    paddingHorizontal: SPACING.md,
+    paddingHorizontal: 0,
+    marginBottom: 0,
   },
   sheetAnchorLandscape: {
     justifyContent: 'center',
     flex: 1,
+    paddingHorizontal: SPACING.md,
   },
   sheet: {
     width: '100%',
+    flexShrink: 1,
   },
   sheetInner: {
     width: '100%',
+    maxHeight: '100%',
+    flexShrink: 1,
   },
   grabberRow: {
     alignItems: 'center',
@@ -184,7 +209,7 @@ const styles = StyleSheet.create({
     width: 38,
     height: 4,
     borderRadius: RADII.pill,
-    backgroundColor: 'rgba(255, 255, 255, 0.22)',
+    backgroundColor: 'rgba(255, 255, 255, 0.24)',
   },
   header: {
     flexDirection: 'row',
@@ -226,15 +251,16 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  scrollView: {
+    flexShrink: 1,
+  },
   scrollContent: {
     paddingHorizontal: SPACING.xl,
     paddingTop: SPACING.lg,
-    paddingBottom: SPACING.xl,
     gap: SPACING.md,
   },
   staticContent: {
     paddingHorizontal: SPACING.xl,
     paddingTop: SPACING.lg,
-    paddingBottom: SPACING.xl,
   },
 });

@@ -20,6 +20,9 @@ import { FONTS, OLED, RADII, SPACING } from '@/theme/tokens';
 export interface ClipCardProps {
   clip: LocalClip;
   accent: AccentTheme;
+  selectionMode?: boolean;
+  selected?: boolean;
+  onToggleSelect?: (clip: LocalClip) => void;
   onCopy: (clip: LocalClip) => void;
   onCopyOtp?: (code: string) => void;
   onCopyImage?: (clip: LocalClip) => void;
@@ -38,6 +41,9 @@ export interface ClipCardProps {
 export const ClipCard = React.memo(function ClipCard({
   clip,
   accent,
+  selectionMode = false,
+  selected = false,
+  onToggleSelect,
   onCopy,
   onCopyOtp,
   onCopyImage,
@@ -63,58 +69,101 @@ export const ClipCard = React.memo(function ClipCard({
 
   if (isSealedBurn) {
     return (
-      <View style={[styles.card, styles.burnCard]}>
+      <Pressable
+        onPress={selectionMode ? () => onToggleSelect?.(clip) : undefined}
+        disabled={!selectionMode}
+        style={[
+          styles.card,
+          styles.burnCard,
+          selectionMode && selected
+            ? { borderColor: accent.primary, backgroundColor: accent.surface }
+            : undefined,
+        ]}
+      >
         <View style={styles.burnTopRow}>
           <View style={styles.burnBadge}>
             <Ionicons name="flame" size={14} color={OLED.warning} />
             <Text style={styles.burnBadgeText}>Sealed · Burn after paste</Text>
           </View>
-          <Text style={styles.timeText}>{formatRelativeTime(clip.updatedAt)}</Text>
+          <View style={styles.metaRight}>
+            <Text style={styles.timeText}>{formatRelativeTime(clip.updatedAt)}</Text>
+            {selectionMode ? (
+              <View
+                style={[
+                  styles.selectRing,
+                  selected
+                    ? { backgroundColor: accent.primary, borderColor: accent.primary }
+                    : undefined,
+                ]}
+              >
+                {selected ? (
+                  <Ionicons name="checkmark" size={13} color={accent.onPrimary} />
+                ) : null}
+              </View>
+            ) : null}
+          </View>
         </View>
 
         <Text style={styles.burnDesc}>
           Encrypted one-time secret. Copying reveals and permanently destroys it on every device.
         </Text>
 
-        <View style={styles.burnActions}>
-          <Pressable
-            onPress={() => onConsumeBurn?.(clip)}
-            style={({ pressed }) => [
-              styles.burnCopyBtn,
-              { opacity: pressed ? 0.82 : 1 },
-            ]}
-          >
-            <Ionicons name="flame" size={16} color="#000000" />
-            <Text style={styles.burnCopyBtnText}>Copy & Burn</Text>
-          </Pressable>
+        {!selectionMode ? (
+          <View style={styles.burnActions}>
+            <Pressable
+              onPress={() => onConsumeBurn?.(clip)}
+              style={({ pressed }) => [
+                styles.burnCopyBtn,
+                { opacity: pressed ? 0.82 : 1 },
+              ]}
+            >
+              <Ionicons name="flame" size={16} color="#000000" />
+              <Text style={styles.burnCopyBtnText}>Copy & Burn</Text>
+            </Pressable>
 
-          <Pressable
-            onPress={() => onDelete(clip)}
-            accessibilityLabel="Delete sealed clip"
-            style={({ pressed }) => [
-              styles.burnDeleteBtn,
-              { opacity: pressed ? 0.7 : 1 },
-            ]}
-          >
-            <Ionicons name="trash-outline" size={16} color={OLED.danger} />
-          </Pressable>
-        </View>
-      </View>
+            <Pressable
+              onPress={() => onDelete(clip)}
+              accessibilityLabel="Delete sealed clip"
+              style={({ pressed }) => [
+                styles.burnDeleteBtn,
+                { opacity: pressed ? 0.7 : 1 },
+              ]}
+            >
+              <Ionicons name="trash-outline" size={16} color={OLED.danger} />
+            </Pressable>
+          </View>
+        ) : null}
+      </Pressable>
     );
   }
 
-  const cardBorder = clip.pinned ? accent.border : OLED.specularBorder;
+  const cardBorder =
+    selectionMode && selected
+      ? accent.primary
+      : clip.pinned
+        ? accent.border
+        : OLED.specularBorder;
 
   return (
     <Pressable
-      onPress={() =>
-        clip.kind === 'image' ? onOpenDetail(clip) : onCopy(clip)
-      }
+      onPress={() => {
+        if (selectionMode) {
+          onToggleSelect?.(clip);
+          return;
+        }
+        if (clip.kind === 'image') onOpenDetail(clip);
+        else onCopy(clip);
+      }}
       style={({ pressed }) => [
         styles.card,
         {
           borderColor: cardBorder,
-          backgroundColor: pressed ? OLED.cardBgPressed : OLED.cardBg,
+          backgroundColor:
+            selectionMode && selected
+              ? accent.surface
+              : pressed
+                ? OLED.cardBgPressed
+                : OLED.cardBg,
         },
       ]}
     >
@@ -178,7 +227,23 @@ export const ClipCard = React.memo(function ClipCard({
           ) : null}
         </View>
 
-        <Text style={styles.timeText}>{formatRelativeTime(clip.updatedAt)}</Text>
+        <View style={styles.metaRight}>
+          <Text style={styles.timeText}>{formatRelativeTime(clip.updatedAt)}</Text>
+          {selectionMode ? (
+            <View
+              style={[
+                styles.selectRing,
+                selected
+                  ? { backgroundColor: accent.primary, borderColor: accent.primary }
+                  : undefined,
+              ]}
+            >
+              {selected ? (
+                <Ionicons name="checkmark" size={13} color={accent.onPrimary} />
+              ) : null}
+            </View>
+          ) : null}
+        </View>
       </View>
 
       {/* Optional Custom Title */}
@@ -353,64 +418,66 @@ export const ClipCard = React.memo(function ClipCard({
       ) : null}
 
       {/* Compact Footer Actions */}
-      <View style={styles.footerRow}>
-        <Text style={styles.tapHint}>
-          {clip.kind === 'image' ? 'Tap preview to inspect' : 'Tap card to copy'}
-        </Text>
-        <View style={styles.iconActions}>
-          <Pressable
-            onPress={() => onTogglePin(clip)}
-            hitSlop={8}
-            accessibilityLabel={clip.pinned ? 'Unpin' : 'Pin'}
-            style={({ pressed }) => [
-              styles.iconBtn,
-              { opacity: pressed ? 0.6 : 1 },
-            ]}
-          >
-            <Ionicons
-              name={clip.pinned ? 'bookmark' : 'bookmark-outline'}
-              size={16}
-              color={clip.pinned ? accent.primary : OLED.textTertiary}
-            />
-          </Pressable>
+      {!selectionMode ? (
+        <View style={styles.footerRow}>
+          <Text style={styles.tapHint}>
+            {clip.kind === 'image' ? 'Tap preview to inspect' : 'Tap card to copy'}
+          </Text>
+          <View style={styles.iconActions}>
+            <Pressable
+              onPress={() => onTogglePin(clip)}
+              hitSlop={8}
+              accessibilityLabel={clip.pinned ? 'Unpin' : 'Pin'}
+              style={({ pressed }) => [
+                styles.iconBtn,
+                { opacity: pressed ? 0.6 : 1 },
+              ]}
+            >
+              <Ionicons
+                name={clip.pinned ? 'bookmark' : 'bookmark-outline'}
+                size={16}
+                color={clip.pinned ? accent.primary : OLED.textTertiary}
+              />
+            </Pressable>
 
-          <Pressable
-            onPress={() => onEdit(clip)}
-            hitSlop={8}
-            accessibilityLabel="Edit clip"
-            style={({ pressed }) => [
-              styles.iconBtn,
-              { opacity: pressed ? 0.6 : 1 },
-            ]}
-          >
-            <Ionicons name="create-outline" size={16} color={OLED.textTertiary} />
-          </Pressable>
+            <Pressable
+              onPress={() => onEdit(clip)}
+              hitSlop={8}
+              accessibilityLabel="Edit clip"
+              style={({ pressed }) => [
+                styles.iconBtn,
+                { opacity: pressed ? 0.6 : 1 },
+              ]}
+            >
+              <Ionicons name="create-outline" size={16} color={OLED.textTertiary} />
+            </Pressable>
 
-          <Pressable
-            onPress={() => onOpenDetail(clip)}
-            hitSlop={8}
-            accessibilityLabel="Open details"
-            style={({ pressed }) => [
-              styles.iconBtn,
-              { opacity: pressed ? 0.6 : 1 },
-            ]}
-          >
-            <Ionicons name="chevron-forward" size={16} color={OLED.textTertiary} />
-          </Pressable>
+            <Pressable
+              onPress={() => onOpenDetail(clip)}
+              hitSlop={8}
+              accessibilityLabel="Open details"
+              style={({ pressed }) => [
+                styles.iconBtn,
+                { opacity: pressed ? 0.6 : 1 },
+              ]}
+            >
+              <Ionicons name="chevron-forward" size={16} color={OLED.textTertiary} />
+            </Pressable>
 
-          <Pressable
-            onPress={() => onDelete(clip)}
-            hitSlop={8}
-            accessibilityLabel="Delete clip"
-            style={({ pressed }) => [
-              styles.iconBtn,
-              { opacity: pressed ? 0.6 : 1 },
-            ]}
-          >
-            <Ionicons name="trash-outline" size={16} color={OLED.danger} />
-          </Pressable>
+            <Pressable
+              onPress={() => onDelete(clip)}
+              hitSlop={8}
+              accessibilityLabel="Delete clip"
+              style={({ pressed }) => [
+                styles.iconBtn,
+                { opacity: pressed ? 0.6 : 1 },
+              ]}
+            >
+              <Ionicons name="trash-outline" size={16} color={OLED.danger} />
+            </Pressable>
+          </View>
         </View>
-      </View>
+      ) : null}
     </Pressable>
   );
 });
@@ -495,6 +562,21 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     flexWrap: 'wrap',
     gap: 6,
+  },
+  metaRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  selectRing: {
+    width: 22,
+    height: 22,
+    borderRadius: RADII.pill,
+    borderWidth: 1.5,
+    borderColor: 'rgba(255, 255, 255, 0.32)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: 'rgba(255, 255, 255, 0.04)',
   },
   badgePill: {
     flexDirection: 'row',

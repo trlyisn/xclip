@@ -10,6 +10,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as LocalAuthentication from 'expo-local-authentication';
 import * as Haptics from 'expo-haptics';
 import { Ionicons } from '@expo/vector-icons';
+import { BRAND } from '@xclip/shared';
 import { hasPinConfigured, verifyPin } from '@/services/security/pin';
 import { useSecurityUiStore } from '@/store/useSecurityUiStore';
 import { FONTS, OLED, RADII, SPACING } from '@/theme/tokens';
@@ -91,7 +92,7 @@ export function AppLockOverlay({
       setBioAvailable(true);
       setBiometricInFlight(true);
       const res = await LocalAuthentication.authenticateAsync({
-        promptMessage: 'Unlock xclip.lol',
+        promptMessage: `Unlock ${BRAND.displayName}`,
         cancelLabel: 'Use PIN',
         disableDeviceFallback: false,
       });

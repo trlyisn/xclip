@@ -19,6 +19,7 @@ import {
   XclipApiError,
   XclipRealtimeClient,
   type AccentId,
+  type CfAccessCredentials,
   type CryptoAdapter,
   type DecryptedClipPayload,
   type DevicePlatform,
@@ -36,6 +37,7 @@ import type { WorkspaceTab } from '../components/TopBar';
 import {
   idbClearCacheOnly,
   idbDeleteClips,
+  idbDeleteKv,
   idbGetAllClips,
   idbGetBlob,
   idbGetCacheStats,
@@ -56,6 +58,14 @@ import {
   transcodeBlobToPng,
   type ImageQualityPreset,
 } from '../utils/image';
+import {
+  buildZipArchive,
+  extensionForMime,
+  formatZipTimestamp,
+  sanitizeImageFileName,
+  triggerFileDownload,
+  type ZipEntry,
+} from '../utils/zip';
 
 export interface StoredVaultCredentials {
   vaultKeyB64: string;
@@ -82,6 +92,14 @@ const KV_PREFERENCES = 'ui_preferences';
 const KV_SETTINGS = 'vault_settings';
 const KV_LAST_SYNC = 'last_sync_at';
 const KV_QUEUE = 'offline_mutation_queue';
+const KV_CF_ACCESS = 'cf_access';
+
+function normalizeCfAccess(creds: CfAccessCredentials | null | undefined): CfAccessCredentials | null {
+  if (!creds) return null;
+  const clientId = creds.clientId.trim();
+  const clientSecret = creds.clientSecret.trim();
+  return clientId && clientSecret ? { clientId, clientSecret } : null;
+}
 
 const DEFAULT_PREFERENCES: StoredPreferences = {
   accentId: DEFAULT_ACCENT_ID,
@@ -253,6 +271,7 @@ function isNetworkFailure(err: unknown): boolean {
 export interface AppStoreState {
   status: AppLifecycleStatus;
   credentials: StoredVaultCredentials | null;
+  cfAccess: CfAccessCredentials | null;
   clips: LocalClip[];
   devices: DeviceRecord[];
   devicesLoading: boolean;
@@ -284,9 +303,13 @@ export interface AppStoreState {
 
   // Actions
   bootstrap: () => Promise<void>;
-  createNewVault: () => Promise<void>;
-  pairWithCode: (rawCode: string) => Promise<void>;
-  restoreFromRecoveryKey: (recoveryKey: string) => Promise<void>;
+  createNewVault: (options?: { bootstrapSecret?: string; cfAccess?: CfAccessCredentials | null }) => Promise<void>;
+  pairWithCode: (rawCode: string, options?: { bootstrapSecret?: string; cfAccess?: CfAccessCredentials | null }) => Promise<void>;
+  restoreFromRecoveryKey: (
+    recoveryKey: string,
+    options?: { bootstrapSecret?: string; cfAccess?: CfAccessCredentials | null },
+  ) => Promise<void>;
+  saveCfAccess: (creds: CfAccessCredentials | null) => void;
   syncClips: (full?: boolean) => Promise<void>;
   flushOfflineQueue: () => Promise<void>;
 
@@ -305,6 +328,11 @@ export interface AppStoreState {
   consumeBurnClip: (clip: LocalClip) => Promise<void>;
   copyClip: (clip: LocalClip) => void;
   copyFullClipText: (clip: LocalClip) => void;
+  copyAllTextClips: (clips: LocalClip[]) => Promise<void>;
+  downloadClipImage: (clip: LocalClip) => Promise<void>;
+  downloadImagesZip: (clips: LocalClip[], onProgress?: (label: string) => void) => Promise<void>;
+  batchTogglePin: (clips: LocalClip[]) => Promise<void>;
+  batchDeleteClips: (clips: LocalClip[]) => void;
 
   ensureThumbUrl: (clip: LocalClip) => Promise<string | null>;
   openLightbox: (clip: LocalClip) => Promise<void>;
@@ -436,11 +464,13 @@ export const useAppStore = create<AppStoreState>((set, get) => {
   }
 
   function attachRealtime(creds: StoredVaultCredentials): void {
+    const cfAccess = normalizeCfAccess(get().cfAccess);
     realtimeClient?.disconnect();
     apiClient = new XclipApiClient({
       serverUrl: creds.serverUrl,
       vaultId: creds.vaultId,
       deviceToken: creds.deviceToken,
+      cfAccess,
       onUnauthorized: () => {
         void get().handleDeviceRevoked();
       },
@@ -450,6 +480,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       api: apiClient,
       serverUrl: creds.serverUrl,
       vaultId: creds.vaultId,
+      cfAccess,
       onStatusChange: (rtStatus) => {
         set({ connectionStatus: mapRealtimeStatus(rtStatus) });
       },
@@ -565,16 +596,23 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     }, 750);
   }
 
-  async function finalizeVaultSetup(vaultKeyB64: string, serverUrl: string): Promise<void> {
+  async function finalizeVaultSetup(
+    vaultKeyB64: string,
+    serverUrl: string,
+    options?: { bootstrapSecret?: string; cfAccess?: CfAccessCredentials | null },
+  ): Promise<void> {
     const derived = await cryptoAdapter.deriveVaultKeys(vaultKeyB64);
     const deviceName = detectDesktopDeviceName();
     const platform = detectDevicePlatform();
+    const resolvedCfAccess =
+      options?.cfAccess !== undefined ? normalizeCfAccess(options.cfAccess) : normalizeCfAccess(get().cfAccess);
 
-    const tempApi = new XclipApiClient({ serverUrl });
+    const tempApi = new XclipApiClient({ serverUrl, cfAccess: resolvedCfAccess });
     const reg = await tempApi.registerDevice(derived.vaultId, {
       authSecret: derived.authSecret,
       name: deviceName,
       platform,
+      ...(options?.bootstrapSecret?.trim() ? { bootstrapSecret: options.bootstrapSecret.trim() } : {}),
     });
 
     const creds: StoredVaultCredentials = {
@@ -595,9 +633,15 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     await idbSetKv(KV_SETTINGS, reg.settings);
     await idbSetKv(KV_LAST_SYNC, 0);
     await idbSetKv(KV_QUEUE, []);
+    if (resolvedCfAccess) {
+      await idbSetKv(KV_CF_ACCESS, resolvedCfAccess);
+    } else if (options?.cfAccess === null) {
+      await idbDeleteKv(KV_CF_ACCESS);
+    }
 
     set({
       credentials: creds,
+      cfAccess: resolvedCfAccess,
       vaultSettings: reg.settings,
       devices: [reg.device],
       clips: [],
@@ -614,6 +658,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
   return {
     status: 'booting',
     credentials: null,
+    cfAccess: null,
     clips: [],
     devices: [],
     devicesLoading: false,
@@ -651,7 +696,12 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         imageQuality: prefs.imageQuality,
       });
 
-      const creds = await idbGetKv<StoredVaultCredentials>(KV_CREDENTIALS);
+      const [creds, savedCfAccess] = await Promise.all([
+        idbGetKv<StoredVaultCredentials>(KV_CREDENTIALS),
+        idbGetKv<CfAccessCredentials>(KV_CF_ACCESS),
+      ]);
+      const cfAccess = normalizeCfAccess(savedCfAccess);
+      set({ cfAccess });
       if (!creds) {
         set({ status: 'onboarding' });
         return;
@@ -682,16 +732,20 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       void get().loadDevices();
     },
 
-    createNewVault: async () => {
+    createNewVault: async (options) => {
       const vaultKeyB64 = await generateVaultKey(cryptoAdapter);
-      await finalizeVaultSetup(vaultKeyB64, getDefaultServerUrl());
+      await finalizeVaultSetup(vaultKeyB64, getDefaultServerUrl(), options);
       get().pushToast('Encrypted vault created', 'success');
     },
 
-    pairWithCode: async (rawCode: string) => {
+    pairWithCode: async (rawCode: string, options) => {
       const parts = parsePairingCode(rawCode);
       const serverUrl = getDefaultServerUrl();
-      const tempApi = new XclipApiClient({ serverUrl });
+      const initialCfAccess =
+        options?.cfAccess !== undefined
+          ? normalizeCfAccess(options.cfAccess)
+          : normalizeCfAccess(get().cfAccess);
+      const tempApi = new XclipApiClient({ serverUrl, cfAccess: initialCfAccess });
 
       const saltRes = await tempApi.getPairingSalt(parts.slotId);
       const derivedPair = await cryptoAdapter.pbkdf2PairingDerive(parts.pin, saltRes.saltB64);
@@ -706,7 +760,17 @@ export const useAppStore = create<AppStoreState>((set, get) => {
           parts.slotId,
           derivedPair.wrapKeyB64,
         );
-        await finalizeVaultSetup(unwrapped.vaultKeyB64, unwrapped.serverUrl ?? serverUrl);
+        const transferredCfAccess =
+          unwrapped.cfAccessClientId && unwrapped.cfAccessClientSecret
+            ? {
+                clientId: unwrapped.cfAccessClientId,
+                clientSecret: unwrapped.cfAccessClientSecret,
+              }
+            : initialCfAccess;
+        await finalizeVaultSetup(unwrapped.vaultKeyB64, unwrapped.serverUrl ?? serverUrl, {
+          bootstrapSecret: options?.bootstrapSecret,
+          cfAccess: transferredCfAccess,
+        });
         get().pushToast('Browser paired to your vault', 'success');
       } catch (err) {
         if (err instanceof XclipApiError && err.code === 'INVALID_CODE') {
@@ -724,10 +788,24 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       }
     },
 
-    restoreFromRecoveryKey: async (recoveryKey: string) => {
+    restoreFromRecoveryKey: async (recoveryKey: string, options) => {
       const vaultKeyB64 = parseRecoveryKey(recoveryKey);
-      await finalizeVaultSetup(vaultKeyB64, getDefaultServerUrl());
+      await finalizeVaultSetup(vaultKeyB64, getDefaultServerUrl(), options);
       get().pushToast('Vault restored from recovery key', 'success');
+    },
+
+    saveCfAccess: (rawCreds) => {
+      const next = normalizeCfAccess(rawCreds);
+      set({ cfAccess: next });
+      apiClient?.setCfAccess(next);
+      realtimeClient?.setCfAccess(next);
+      if (next) {
+        void idbSetKv(KV_CF_ACCESS, next);
+        get().pushToast('Cloudflare Access token saved & included in QR', 'success');
+      } else {
+        void idbDeleteKv(KV_CF_ACCESS);
+        get().pushToast('Cloudflare Access token removed', 'default');
+      }
     },
 
     syncClips: async (full = false) => {
@@ -1314,6 +1392,117 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       });
     },
 
+    copyAllTextClips: async (targetClips) => {
+      const items: string[] = [];
+      for (const clip of targetClips) {
+        if (clip.kind !== 'text' || clip.burnAfterCopy || clip.sealed) continue;
+        const text = clip.payload?.text;
+        if (text && text.length > 0) items.push(text);
+      }
+      if (items.length === 0) {
+        get().pushToast('No copyable text clips in selection', 'warning');
+        return;
+      }
+      try {
+        await copyTextToClipboard(items.join('\n\n'));
+        get().pushToast(
+          `Copied ${items.length} ${items.length === 1 ? 'clip' : 'clips'}`,
+          'success',
+          { durationMs: 2_400 },
+        );
+      } catch (err) {
+        get().pushToast(err instanceof Error ? err.message : 'Copy failed', 'error');
+      }
+    },
+
+    downloadClipImage: async (clip) => {
+      if (clip.kind !== 'image' || !clip.blobReady) return;
+      try {
+        const mime = clip.payload?.image?.mimeType ?? 'image/png';
+        const bytes = await fetchAndDecryptBlob(clip.id, 'full', mime);
+        const copy = new Uint8Array(bytes.byteLength);
+        copy.set(bytes);
+        const blob = new Blob([copy], { type: mime });
+        const rawBase = (clip.payload?.title || clip.payload?.image?.fileName || 'xclip-image')
+          .replace(/\.[^./\\]+$/, '')
+          .replace(/[^a-zA-Z0-9_-]+/g, '-')
+          .replace(/^-+|-+$/g, '')
+          .slice(0, 48);
+        const fileName = `${rawBase || 'xclip-image'}.${extensionForMime(mime)}`;
+        triggerFileDownload(blob, fileName);
+        get().pushToast(`Downloaded ${fileName}`, 'success', { durationMs: 2_200 });
+      } catch (err) {
+        get().pushToast(err instanceof Error ? err.message : 'Download failed', 'error');
+      }
+    },
+
+    downloadImagesZip: async (targetClips, onProgress) => {
+      const images = targetClips.filter((c) => c.kind === 'image' && c.blobReady);
+      if (images.length === 0) {
+        get().pushToast('No synced images to download', 'warning');
+        return;
+      }
+
+      try {
+        const entries: ZipEntry[] = [];
+        const concurrency = 4;
+        let completed = 0;
+
+        for (let i = 0; i < images.length; i += concurrency) {
+          const chunk = images.slice(i, i + concurrency);
+          const results = await Promise.all(
+            chunk.map(async (clip, offset) => {
+              const idx = i + offset;
+              const mime = clip.payload?.image?.mimeType ?? 'image/png';
+              const data = await fetchAndDecryptBlob(clip.id, 'full', mime);
+              completed += 1;
+              onProgress?.(`Packing ${completed}/${images.length}…`);
+              return {
+                name: sanitizeImageFileName(
+                  clip.payload?.title || clip.payload?.image?.fileName,
+                  idx,
+                  mime,
+                ),
+                data,
+                modifiedAt: new Date(clip.updatedAt),
+              } satisfies ZipEntry;
+            }),
+          );
+          entries.push(...results);
+        }
+
+        const zipBytes = buildZipArchive(entries);
+        const zipCopy = new Uint8Array(zipBytes.byteLength);
+        zipCopy.set(zipBytes);
+        const zipName = `xclip-images-${formatZipTimestamp()}.zip`;
+        triggerFileDownload(new Blob([zipCopy], { type: 'application/zip' }), zipName);
+        get().pushToast(
+          `Downloaded ${entries.length} ${entries.length === 1 ? 'image' : 'images'} as ${zipName}`,
+          'success',
+          { durationMs: 3_000 },
+        );
+      } catch (err) {
+        get().pushToast(err instanceof Error ? err.message : 'ZIP download failed', 'error');
+      }
+    },
+
+    batchTogglePin: async (targetClips) => {
+      const pinnable = targetClips.filter((c) => !c.burnAfterCopy && !c.sealed);
+      if (pinnable.length === 0) return;
+      const shouldPin = pinnable.some((c) => !c.pinned);
+      const toChange = pinnable.filter((c) => c.pinned !== shouldPin);
+      for (const clip of toChange) {
+        await get().togglePin(clip);
+      }
+    },
+
+    batchDeleteClips: (targetClips) => {
+      if (targetClips.length === 0) return;
+      for (const clip of targetClips) {
+        get().deleteClip(clip);
+      }
+    },
+
     ensureThumbUrl: async (clip) => {
       const existing = get().thumbUrls[clip.id];
       if (existing) return existing;
@@ -1373,9 +1562,16 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         throw new Error('Vault is not connected');
       }
 
+      const cfAccess = normalizeCfAccess(get().cfAccess);
       const bundle = await wrapPairingPayload(cryptoAdapter, {
         vaultKeyB64: creds.vaultKeyB64,
         serverUrl: creds.serverUrl,
+        ...(cfAccess
+          ? {
+              cfAccessClientId: cfAccess.clientId,
+              cfAccessClientSecret: cfAccess.clientSecret,
+            }
+          : {}),
       });
 
       const res = await apiClient.createPairing({
@@ -1425,7 +1621,10 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       await apiClient.rotateOwner(newDerived.vaultId);
 
       // Register current browser on the new rotated vault
-      const newApi = new XclipApiClient({ serverUrl: oldCreds.serverUrl });
+      const newApi = new XclipApiClient({
+        serverUrl: oldCreds.serverUrl,
+        cfAccess: normalizeCfAccess(get().cfAccess),
+      });
       const reg = await newApi.registerDevice(newDerived.vaultId, {
         authSecret: newDerived.authSecret,
         name: oldCreds.deviceName,
@@ -1612,6 +1811,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       set({
         status: 'onboarding',
         credentials: null,
+        cfAccess: null,
         clips: [],
         devices: [],
         thumbUrls: {},
@@ -1638,6 +1838,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       set({
         status: 'revoked',
         credentials: null,
+        cfAccess: null,
         clips: [],
         devices: [],
         thumbUrls: {},

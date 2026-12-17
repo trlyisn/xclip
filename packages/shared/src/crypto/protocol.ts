@@ -314,7 +314,13 @@ export function encodeQrPairing(payload: QrPairingPayload): string {
   const normalizedUrl = normalizeServerUrl(payload.serverUrl);
   const keyBytes = assertVaultKeyBytes(payload.vaultKeyB64);
   const canonicalKey = base64urlEncode(keyBytes);
-  return `${QR_PAIR_PREFIX}?u=${encodeURIComponent(normalizedUrl)}&k=${encodeURIComponent(canonicalKey)}`;
+  let uri = `${QR_PAIR_PREFIX}?u=${encodeURIComponent(normalizedUrl)}&k=${encodeURIComponent(canonicalKey)}`;
+  const ci = payload.cfAccessClientId?.trim();
+  const cs = payload.cfAccessClientSecret?.trim();
+  if (ci && cs) {
+    uri += `&ci=${encodeURIComponent(ci)}&cs=${encodeURIComponent(cs)}`;
+  }
+  return uri;
 }
 
 export function decodeQrPairing(uri: string): QrPairingPayload {
@@ -334,9 +340,12 @@ export function decodeQrPairing(uri: string): QrPairingPayload {
 
   const serverUrl = normalizeServerUrl(rawUrl);
   const keyBytes = assertVaultKeyBytes(rawKey);
+  const ci = params.get('ci')?.trim();
+  const cs = params.get('cs')?.trim();
   return {
     serverUrl,
     vaultKeyB64: base64urlEncode(keyBytes),
+    ...(ci && cs ? { cfAccessClientId: ci, cfAccessClientSecret: cs } : {}),
   };
 }
 
@@ -563,6 +572,8 @@ export async function wrapPairingPayload(
   options: {
     vaultKeyB64: string;
     serverUrl?: string;
+    cfAccessClientId?: string;
+    cfAccessClientSecret?: string;
     parts?: PairingCodeParts;
     iterations?: number;
   },
@@ -578,10 +589,13 @@ export async function wrapPairingPayload(
     saltB64,
     options.iterations ?? PBKDF2_ITERATIONS,
   );
+  const ci = options.cfAccessClientId?.trim();
+  const cs = options.cfAccessClientSecret?.trim();
   const content: WrappedPairingContent = {
     v: 1,
     vaultKeyB64: options.vaultKeyB64,
     ...(options.serverUrl ? { serverUrl: normalizeServerUrl(options.serverUrl) } : {}),
+    ...(ci && cs ? { cfAccessClientId: ci, cfAccessClientSecret: cs } : {}),
   };
   const wrappedPayload = await crypto.encryptText(
     derived.wrapKeyB64,
@@ -613,9 +627,18 @@ export async function unwrapPairingPayload(
     throw new Error('Invalid wrapped pairing payload');
   }
   assertVaultKeyBytes(parsed.vaultKeyB64);
+  const ci =
+    typeof parsed.cfAccessClientId === 'string'
+      ? parsed.cfAccessClientId.trim()
+      : undefined;
+  const cs =
+    typeof parsed.cfAccessClientSecret === 'string'
+      ? parsed.cfAccessClientSecret.trim()
+      : undefined;
   return {
     v: 1,
     vaultKeyB64: parsed.vaultKeyB64,
     ...(parsed.serverUrl ? { serverUrl: normalizeServerUrl(parsed.serverUrl) } : {}),
+    ...(ci && cs ? { cfAccessClientId: ci, cfAccessClientSecret: cs } : {}),
   };
 }

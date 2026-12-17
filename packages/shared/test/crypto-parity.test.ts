@@ -173,6 +173,8 @@ describe('WebCrypto <-> @noble/* byte-for-byte parity', () => {
     const bundle = await wrapPairingPayload(webCryptoAdapter, {
       vaultKeyB64: VECTOR_VAULT_KEY_B64,
       serverUrl: 'https://xclip.lol',
+      cfAccessClientId: 'token-id.access',
+      cfAccessClientSecret: 'token-secret-xyz',
       iterations: 10_000,
     });
 
@@ -193,6 +195,8 @@ describe('WebCrypto <-> @noble/* byte-for-byte parity', () => {
       v: 1,
       vaultKeyB64: VECTOR_VAULT_KEY_B64,
       serverUrl: 'https://xclip.lol',
+      cfAccessClientId: 'token-id.access',
+      cfAccessClientSecret: 'token-secret-xyz',
     });
 
     // Wrong slotId breaks AAD authentication

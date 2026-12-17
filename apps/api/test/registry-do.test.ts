@@ -53,20 +53,55 @@ describe('RegistryDurableObject — Single-Tenant Guard & 5 GB R2 Budget', () =>
     expect(body.error).toBe('SINGLE_TENANT_LOCKED');
   });
 
-  it('allows replacing owner vault ONLY with matching BOOTSTRAP_SECRET', async () => {
+  it('enforces BOOTSTRAP_SECRET on initial claim (403 BOOTSTRAP_SECRET_REQUIRED) and owner rotation', async () => {
     const { env } = createTestEnv({
       SINGLE_TENANT: 'true',
       BOOTSTRAP_SECRET: 'super-secret-bootstrap-token-42',
     });
     const app = createApp();
 
-    expect((await registerDevice(app, env, VAULT_A, AUTH_A)).status).toBe(201);
+    // Unauthenticated initial claim fails closed when BOOTSTRAP_SECRET is set
+    const missingInitial = await registerDevice(app, env, VAULT_A, AUTH_A);
+    expect(missingInitial.status).toBe(403);
+    expect((await missingInitial.json()) as { error: string }).toMatchObject({
+      error: 'BOOTSTRAP_SECRET_REQUIRED',
+    });
 
-    // Wrong bootstrap secret still rejected
+    // Wrong bootstrap secret on initial claim also rejected
+    const wrongInitial = await registerDevice(app, env, VAULT_A, AUTH_A, {
+      bootstrapSecret: 'wrong-initial-secret',
+    });
+    expect(wrongInitial.status).toBe(403);
+    expect((await wrongInitial.json()) as { error: string }).toMatchObject({
+      error: 'BOOTSTRAP_SECRET_REQUIRED',
+    });
+
+    // Valid bootstrap secret succeeds on initial claim
+    expect(
+      (
+        await registerDevice(app, env, VAULT_A, AUTH_A, {
+          bootstrapSecret: 'super-secret-bootstrap-token-42',
+        })
+      ).status,
+    ).toBe(201);
+
+    // Existing owner vault can still pair additional devices without resending BOOTSTRAP_SECRET
+    expect(
+      (
+        await registerDevice(app, env, VAULT_A, AUTH_A, {
+          name: 'iPhone',
+        })
+      ).status,
+    ).toBe(201);
+
+    // Foreign vault with wrong bootstrap secret still rejected
     const wrong = await registerDevice(app, env, VAULT_B, AUTH_B, {
       bootstrapSecret: 'wrong-secret',
     });
     expect(wrong.status).toBe(403);
+    expect((await wrong.json()) as { error: string }).toMatchObject({
+      error: 'SINGLE_TENANT_LOCKED',
+    });
 
     // Exact bootstrap secret rotates owner cleanly
     const rotated = await registerDevice(app, env, VAULT_B, AUTH_B, {
@@ -127,7 +162,7 @@ describe('RegistryDurableObject — Single-Tenant Guard & 5 GB R2 Budget', () =>
     expect((await registerDevice(app, env, VAULT_B, AUTH_B)).status).toBe(403);
   });
 
-  it('enforces global R2 storage cap (507) and reports usage in /api/v1/health', async () => {
+  it('enforces global R2 storage cap (507), keeps /health minimal, and reports usage via authenticated /storage', async () => {
     const { env } = createTestEnv({
       MAX_GLOBAL_R2_BYTES: '100',
       MAX_BLOB_BYTES: '100',
@@ -172,13 +207,36 @@ describe('RegistryDurableObject — Single-Tenant Guard & 5 GB R2 Budget', () =>
     );
     expect(put1.status).toBe(200);
 
-    // Health reflects 60 / 100 bytes used
+    // Public /api/v1/health exposes ONLY { ok, version } — zero storage/tenant telemetry leak!
     const health1 = await app.request('/api/v1/health', { method: 'GET' }, env);
     expect(health1.status).toBe(200);
-    expect(await health1.json()).toMatchObject({
-      ok: true,
+    const healthJson = (await health1.json()) as Record<string, unknown>;
+    expect(healthJson).toEqual({ ok: true, version: '1.0.0' });
+    expect(healthJson.storage).toBeUndefined();
+    expect(healthJson.singleTenant).toBeUndefined();
+
+    // Unauthenticated /storage is rejected with 401
+    const unauthStorage = await app.request(
+      `/api/v1/vault/${VAULT_A}/storage`,
+      { method: 'GET' },
+      env,
+    );
+    expect(unauthStorage.status).toBe(401);
+
+    // Authenticated /storage reflects 60 / 100 bytes used
+    const storage1 = await app.request(
+      `/api/v1/vault/${VAULT_A}/storage`,
+      {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${deviceToken}` },
+      },
+      env,
+    );
+    expect(storage1.status).toBe(200);
+    expect(await storage1.json()).toEqual({
+      usedBytes: 60,
+      maxBytes: 100,
       singleTenant: true,
-      storage: { usedBytes: 60, maxBytes: 100 },
     });
 
     // Next 50-byte upload pushes total to 110 > 100 -> strictly rejected with 507!
@@ -210,9 +268,18 @@ describe('RegistryDurableObject — Single-Tenant Guard & 5 GB R2 Budget', () =>
     );
     expect(del.status).toBe(200);
 
-    const health2 = await app.request('/api/v1/health', { method: 'GET' }, env);
-    expect(await health2.json()).toMatchObject({
-      storage: { usedBytes: 0, maxBytes: 100 },
+    const storage2 = await app.request(
+      `/api/v1/vault/${VAULT_A}/storage`,
+      {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${deviceToken}` },
+      },
+      env,
+    );
+    expect(await storage2.json()).toEqual({
+      usedBytes: 0,
+      maxBytes: 100,
+      singleTenant: true,
     });
   });
 });

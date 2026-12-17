@@ -18,6 +18,7 @@ import {
   unwrapPairingPayload,
   wrapPairingPayload,
   type BlobVariant,
+  type CfAccessCredentials,
   type CreateClipRequest,
   type DecryptedClipPayload,
   type DeviceRecord,
@@ -55,6 +56,11 @@ let realtimeClient: XclipRealtimeClient | null = null;
 let mutationQueue = new OfflineMutationQueue();
 let flushInFlight = false;
 
+export interface VaultConnectOptions {
+  cfAccess?: CfAccessCredentials | null;
+  bootstrapSecret?: string;
+}
+
 export interface VaultState {
   hydrated: boolean;
   paired: boolean;
@@ -68,6 +74,8 @@ export interface VaultState {
   deviceId: string | null;
   deviceToken: string | null;
   deviceName: string;
+  cfAccessClientId: string | null;
+  cfAccessClientSecret: string | null;
   devices: DeviceRecord[];
   clips: LocalClip[];
   realtimeStatus: RealtimeStatus;
@@ -77,15 +85,26 @@ export interface VaultState {
   syncing: boolean;
 
   hydrateVault: () => Promise<void>;
-  createNewVault: (serverUrl?: string, deviceName?: string) => Promise<void>;
+  createNewVault: (
+    serverUrl?: string,
+    deviceName?: string,
+    options?: VaultConnectOptions
+  ) => Promise<void>;
   pairWithQrUri: (qrUri: string, deviceName?: string) => Promise<void>;
-  pairWithCode: (serverUrl: string, codeInput: string, deviceName?: string) => Promise<void>;
+  pairWithCode: (
+    serverUrl: string,
+    codeInput: string,
+    deviceName?: string,
+    options?: VaultConnectOptions
+  ) => Promise<void>;
   restoreFromRecoveryKey: (
     serverUrl: string,
     recoveryKeyInput: string,
-    deviceName?: string
+    deviceName?: string,
+    options?: VaultConnectOptions
   ) => Promise<void>;
   generatePairingCode: () => Promise<{ formatted: string; expiresAt: number }>;
+  updateCfAccess: (creds: CfAccessCredentials | null) => Promise<void>;
   startSync: () => void;
   stopSync: () => void;
   pullDelta: (fullRefresh?: boolean) => Promise<void>;
@@ -104,6 +123,7 @@ export interface VaultState {
   ) => Promise<void>;
   togglePin: (clipId: string) => Promise<void>;
   deleteClip: (clipId: string) => Promise<LocalClip | null>;
+  deleteClips: (clipIds: string[]) => Promise<number>;
   restoreDeletedClip: (clip: LocalClip) => Promise<void>;
   consumeBurnClip: (clipId: string) => Promise<string>;
   ensureImageLoaded: (clipId: string, variant: BlobVariant) => Promise<string | null>;
@@ -295,16 +315,40 @@ async function decryptWireClip(
   };
 }
 
+function normalizeCfAccess(
+  creds?: CfAccessCredentials | null
+): CfAccessCredentials | null {
+  if (!creds) return null;
+  const clientId = creds.clientId.trim();
+  const clientSecret = creds.clientSecret.trim();
+  return clientId && clientSecret ? { clientId, clientSecret } : null;
+}
+
+function getStateCfAccess(state: {
+  cfAccessClientId: string | null;
+  cfAccessClientSecret: string | null;
+}): CfAccessCredentials | null {
+  if (state.cfAccessClientId && state.cfAccessClientSecret) {
+    return {
+      clientId: state.cfAccessClientId,
+      clientSecret: state.cfAccessClientSecret,
+    };
+  }
+  return null;
+}
+
 function buildApiClient(
   serverUrl: string,
   vaultId: string,
   deviceToken: string,
+  cfAccess: CfAccessCredentials | null,
   onRevoked: () => void
 ): XclipApiClient {
   return new XclipApiClient({
     serverUrl,
     vaultId,
     deviceToken,
+    cfAccess,
     onUnauthorized: onRevoked,
   });
 }
@@ -314,14 +358,25 @@ export const useVaultStore = create<VaultState>((set, get) => {
     serverUrl: string;
     vaultKeyB64: string;
     deviceName: string;
+    cfAccess?: CfAccessCredentials | null;
+    bootstrapSecret?: string;
   }) => {
     const normalizedUrl = normalizeServerUrlInput(params.serverUrl);
+    const resolvedCfAccess =
+      params.cfAccess !== undefined
+        ? normalizeCfAccess(params.cfAccess)
+        : getStateCfAccess(get());
     const derived = await mobileCryptoAdapter.deriveVaultKeys(params.vaultKeyB64);
-    const tempApi = new XclipApiClient({ serverUrl: normalizedUrl });
+    const tempApi = new XclipApiClient({
+      serverUrl: normalizedUrl,
+      cfAccess: resolvedCfAccess,
+    });
+    const bootstrapSecret = params.bootstrapSecret?.trim();
     const reg = await tempApi.registerDevice(derived.vaultId, {
       authSecret: derived.authSecret,
       name: params.deviceName,
       platform: 'ios',
+      ...(bootstrapSecret ? { bootstrapSecret } : {}),
     });
 
     const creds: StoredVaultCredentials = {
@@ -332,6 +387,12 @@ export const useVaultStore = create<VaultState>((set, get) => {
       deviceId: reg.device.id,
       deviceToken: reg.deviceToken,
       deviceName: reg.device.name,
+      ...(resolvedCfAccess
+        ? {
+            cfAccessClientId: resolvedCfAccess.clientId,
+            cfAccessClientSecret: resolvedCfAccess.clientSecret,
+          }
+        : {}),
     };
     await saveVaultCredentials(creds);
     useSettingsStore.getState().setDefaultTtlMs(reg.settings.defaultTtlMs);
@@ -341,6 +402,7 @@ export const useVaultStore = create<VaultState>((set, get) => {
       creds.serverUrl,
       creds.vaultId,
       creds.deviceToken,
+      resolvedCfAccess,
       () => void get().handleRevokedDevice()
     );
 
@@ -357,6 +419,8 @@ export const useVaultStore = create<VaultState>((set, get) => {
       deviceId: creds.deviceId,
       deviceToken: creds.deviceToken,
       deviceName: creds.deviceName,
+      cfAccessClientId: resolvedCfAccess?.clientId ?? null,
+      cfAccessClientSecret: resolvedCfAccess?.clientSecret ?? null,
       clips: [],
       pendingCount: 0,
       lastSyncedAt: 0,
@@ -435,6 +499,8 @@ export const useVaultStore = create<VaultState>((set, get) => {
     deviceId: null,
     deviceToken: null,
     deviceName: 'iPhone',
+    cfAccessClientId: null,
+    cfAccessClientSecret: null,
     devices: [],
     clips: [],
     realtimeStatus: 'disconnected',
@@ -455,11 +521,19 @@ export const useVaultStore = create<VaultState>((set, get) => {
           loadEncryptedClips(derived.vaultId, derived.encKeyB64),
           loadEncryptedQueue(derived.vaultId, derived.encKeyB64),
         ]);
+        const cfAccess =
+          creds.cfAccessClientId && creds.cfAccessClientSecret
+            ? {
+                clientId: creds.cfAccessClientId,
+                clientSecret: creds.cfAccessClientSecret,
+              }
+            : null;
         mutationQueue = queue;
         apiClient = buildApiClient(
           creds.serverUrl,
           derived.vaultId,
           creds.deviceToken,
+          cfAccess,
           () => void get().handleRevokedDevice()
         );
 
@@ -476,6 +550,8 @@ export const useVaultStore = create<VaultState>((set, get) => {
           deviceId: creds.deviceId,
           deviceToken: creds.deviceToken,
           deviceName: creds.deviceName,
+          cfAccessClientId: cfAccess?.clientId ?? null,
+          cfAccessClientSecret: cfAccess?.clientSecret ?? null,
           clips: cached.clips,
           lastSyncedAt: cached.lastSyncedAt,
           pendingCount: mutationQueue.size(),
@@ -485,28 +561,45 @@ export const useVaultStore = create<VaultState>((set, get) => {
       }
     },
 
-    createNewVault: async (serverUrl, deviceName = 'iPhone') => {
+    createNewVault: async (serverUrl, deviceName = 'iPhone', options) => {
       const vaultKeyB64 = await generateVaultKey(mobileCryptoAdapter);
       await registerAndConnectVault({
         serverUrl: serverUrl ?? BRAND.defaultServerUrl,
         vaultKeyB64,
         deviceName,
+        cfAccess: options?.cfAccess,
+        bootstrapSecret: options?.bootstrapSecret,
       });
     },
 
     pairWithQrUri: async (qrUri, deviceName = 'iPhone') => {
       const parsed = decodeQrPairing(qrUri);
+      const cfAccess =
+        parsed.cfAccessClientId && parsed.cfAccessClientSecret
+          ? {
+              clientId: parsed.cfAccessClientId,
+              clientSecret: parsed.cfAccessClientSecret,
+            }
+          : undefined;
       await registerAndConnectVault({
         serverUrl: parsed.serverUrl,
         vaultKeyB64: parsed.vaultKeyB64,
         deviceName,
+        cfAccess,
       });
     },
 
-    pairWithCode: async (serverUrl, codeInput, deviceName = 'iPhone') => {
+    pairWithCode: async (serverUrl, codeInput, deviceName = 'iPhone', options) => {
       const normalizedUrl = normalizeServerUrlInput(serverUrl);
       const parts = parsePairingCode(codeInput);
-      const tempApi = new XclipApiClient({ serverUrl: normalizedUrl });
+      const initialCfAccess =
+        options?.cfAccess !== undefined
+          ? normalizeCfAccess(options.cfAccess)
+          : getStateCfAccess(get());
+      const tempApi = new XclipApiClient({
+        serverUrl: normalizedUrl,
+        cfAccess: initialCfAccess,
+      });
       const { saltB64 } = await tempApi.getPairingSalt(parts.slotId);
       const derived = await mobileCryptoAdapter.pbkdf2PairingDerive(
         parts.pin,
@@ -521,19 +614,35 @@ export const useVaultStore = create<VaultState>((set, get) => {
         parts.slotId,
         derived.wrapKeyB64
       );
+      const transferredCfAccess =
+        unwrapped.cfAccessClientId && unwrapped.cfAccessClientSecret
+          ? {
+              clientId: unwrapped.cfAccessClientId,
+              clientSecret: unwrapped.cfAccessClientSecret,
+            }
+          : initialCfAccess;
       await registerAndConnectVault({
         serverUrl: unwrapped.serverUrl ?? normalizedUrl,
         vaultKeyB64: unwrapped.vaultKeyB64,
         deviceName,
+        cfAccess: transferredCfAccess,
+        bootstrapSecret: options?.bootstrapSecret,
       });
     },
 
-    restoreFromRecoveryKey: async (serverUrl, recoveryKeyInput, deviceName = 'iPhone') => {
+    restoreFromRecoveryKey: async (
+      serverUrl,
+      recoveryKeyInput,
+      deviceName = 'iPhone',
+      options
+    ) => {
       const vaultKeyB64 = parseRecoveryKey(recoveryKeyInput);
       await registerAndConnectVault({
         serverUrl,
         vaultKeyB64,
         deviceName,
+        cfAccess: options?.cfAccess,
+        bootstrapSecret: options?.bootstrapSecret,
       });
     },
 
@@ -542,9 +651,16 @@ export const useVaultStore = create<VaultState>((set, get) => {
       if (!apiClient || !state.vaultKeyB64) {
         throw new Error('Vault is not paired.');
       }
+      const cfAccess = getStateCfAccess(state);
       const bundle = await wrapPairingPayload(mobileCryptoAdapter, {
         vaultKeyB64: state.vaultKeyB64,
         serverUrl: state.serverUrl,
+        ...(cfAccess
+          ? {
+              cfAccessClientId: cfAccess.clientId,
+              cfAccessClientSecret: cfAccess.clientSecret,
+            }
+          : {}),
       });
       const res = await apiClient.createPairing({
         slotId: bundle.parts.slotId,
@@ -556,6 +672,44 @@ export const useVaultStore = create<VaultState>((set, get) => {
         formatted: bundle.parts.formatted,
         expiresAt: res.expiresAt,
       };
+    },
+
+    updateCfAccess: async (rawCreds) => {
+      const next = normalizeCfAccess(rawCreds);
+      const state = get();
+      set({
+        cfAccessClientId: next?.clientId ?? null,
+        cfAccessClientSecret: next?.clientSecret ?? null,
+      });
+      apiClient?.setCfAccess(next);
+      realtimeClient?.setCfAccess(next);
+
+      if (
+        state.paired &&
+        state.vaultKeyB64 &&
+        state.vaultId &&
+        state.deviceId &&
+        state.deviceToken
+      ) {
+        const creds: StoredVaultCredentials = {
+          version: 1,
+          serverUrl: state.serverUrl,
+          vaultKeyB64: state.vaultKeyB64,
+          vaultId: state.vaultId,
+          deviceId: state.deviceId,
+          deviceToken: state.deviceToken,
+          deviceName: state.deviceName,
+          ...(next
+            ? {
+                cfAccessClientId: next.clientId,
+                cfAccessClientSecret: next.clientSecret,
+              }
+            : {}),
+        };
+        await saveVaultCredentials(creds);
+        get().startSync();
+        await get().pullDelta(false).catch(() => {});
+      }
     },
 
     startSync: () => {
@@ -570,6 +724,7 @@ export const useVaultStore = create<VaultState>((set, get) => {
         api: apiClient,
         serverUrl: state.serverUrl,
         vaultId: state.vaultId,
+        cfAccess: getStateCfAccess(state),
         onEvent: (event) => {
           void applySyncEvent(event);
         },
@@ -1034,6 +1189,28 @@ export const useVaultStore = create<VaultState>((set, get) => {
       return snapshot;
     },
 
+    deleteClips: async (clipIds) => {
+      const idSet = new Set(clipIds);
+      if (idSet.size === 0) return 0;
+      const state = get();
+      const existingIds = state.clips.filter((c) => idSet.has(c.id)).map((c) => c.id);
+      if (existingIds.length === 0) return 0;
+
+      const now = Date.now();
+      for (const id of existingIds) {
+        mutationQueue.enqueueDelete(id, now);
+      }
+      const existingSet = new Set(existingIds);
+      const nextClips = state.clips.filter((c) => !existingSet.has(c.id));
+      set({ clips: nextClips, pendingCount: mutationQueue.size() });
+      await Promise.all([
+        persistEncryptedClips(state.vaultId, state.encKeyB64, nextClips, state.lastSyncedAt),
+        persistEncryptedQueue(state.vaultId, state.encKeyB64),
+      ]);
+      void get().flushOfflineQueue();
+      return existingIds.length;
+    },
+
     restoreDeletedClip: async (clip) => {
       if (clip.kind === 'text' && clip.payload?.text) {
         await get().createTextClip({
@@ -1199,6 +1376,8 @@ export const useVaultStore = create<VaultState>((set, get) => {
         authSecret: null,
         deviceId: null,
         deviceToken: null,
+        cfAccessClientId: null,
+        cfAccessClientSecret: null,
         devices: [],
         clips: [],
         pendingCount: 0,
@@ -1232,6 +1411,8 @@ export const useVaultStore = create<VaultState>((set, get) => {
         deviceId: null,
         deviceToken: null,
         deviceName: 'iPhone',
+        cfAccessClientId: null,
+        cfAccessClientSecret: null,
         devices: [],
         clips: [],
         realtimeStatus: 'disconnected',

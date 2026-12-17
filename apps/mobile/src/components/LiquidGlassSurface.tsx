@@ -9,7 +9,8 @@ export interface LiquidGlassSurfaceProps {
   children?: React.ReactNode;
   style?: StyleProp<ViewStyle>;
   contentStyle?: StyleProp<ViewStyle>;
-  borderRadius?: number;
+  /** Set to `null` when supplying per-corner border*Radius values via `style`. */
+  borderRadius?: number | null;
   borderColor?: string;
   tintColor?: string;
   intensity?: number;
@@ -40,7 +41,8 @@ export function LiquidGlassSurface({
   const canUseLiquidGlass =
     Platform.OS === 'ios' && !reduceTransparency && isLiquidGlassAvailable();
 
-  const radiusStyle: ViewStyle = { borderRadius };
+  const radiusStyle: ViewStyle | undefined =
+    borderRadius === null ? undefined : { borderRadius };
 
   if (reduceTransparency) {
     return (
@@ -63,8 +65,8 @@ export function LiquidGlassSurface({
         glassEffectStyle={glassStyle}
         colorScheme="dark"
         isInteractive={interactive}
-        tintColor={tintColor ?? 'rgba(14, 14, 22, 0.42)'}
-        style={[styles.container, radiusStyle, { borderColor }, style]}
+        tintColor={tintColor ?? 'rgba(14, 14, 22, 0.28)'}
+        style={[styles.nativeGlassContainer, radiusStyle, { borderColor }, style]}
       >
         <View style={contentStyle}>{children}</View>
       </GlassView>
@@ -78,17 +80,13 @@ export function LiquidGlassSurface({
         tint="systemUltraThinMaterialDark"
         style={StyleSheet.absoluteFill}
       />
-      {tintColor ? (
-        <View
-          pointerEvents="none"
-          style={[StyleSheet.absoluteFill, { backgroundColor: tintColor }]}
-        />
-      ) : (
-        <View
-          pointerEvents="none"
-          style={[StyleSheet.absoluteFill, { backgroundColor: 'rgba(10, 10, 18, 0.45)' }]}
-        />
-      )}
+      <View
+        pointerEvents="none"
+        style={[
+          StyleSheet.absoluteFill,
+          { backgroundColor: tintColor ?? 'rgba(10, 10, 18, 0.45)' },
+        ]}
+      />
       <View style={contentStyle}>{children}</View>
     </View>
   );
@@ -97,6 +95,10 @@ export function LiquidGlassSurface({
 const styles = StyleSheet.create({
   container: {
     overflow: 'hidden',
-    borderWidth: StyleSheet.hairlineWidth > 0 ? 1 : 1,
+    borderWidth: 1,
+  },
+  nativeGlassContainer: {
+    overflow: 'hidden',
+    borderWidth: StyleSheet.hairlineWidth,
   },
 });

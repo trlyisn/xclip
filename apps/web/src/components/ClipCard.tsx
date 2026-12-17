@@ -7,6 +7,7 @@ import {
   Clock,
   Code2,
   Copy,
+  Download,
   ExternalLink,
   Flame,
   Globe,
@@ -28,10 +29,14 @@ interface ClipCardProps {
   index: number;
   focused: boolean;
   recentlyCopied: boolean;
+  selectionMode?: boolean;
+  selected?: boolean;
   thumbUrl?: string | null;
   onRequestThumb?: (clip: LocalClip) => void;
+  onToggleSelect?: (clip: LocalClip, shiftKey: boolean) => void;
   onCopy: (clip: LocalClip) => void;
   onCopyFullText?: (clip: LocalClip) => void;
+  onDownloadImage?: (clip: LocalClip) => void;
   onConsumeBurn: (clip: LocalClip) => void;
   onTogglePin: (clip: LocalClip) => void;
   onEdit: (clip: LocalClip) => void;
@@ -46,10 +51,14 @@ export const ClipCard: React.FC<ClipCardProps> = ({
   index,
   focused,
   recentlyCopied,
+  selectionMode = false,
+  selected = false,
   thumbUrl,
   onRequestThumb,
+  onToggleSelect,
   onCopy,
   onCopyFullText,
+  onDownloadImage,
   onConsumeBurn,
   onTogglePin,
   onEdit,
@@ -92,26 +101,54 @@ export const ClipCard: React.FC<ClipCardProps> = ({
 
   const shortcutNumber = index < 9 ? index + 1 : null;
   const expiresLabel = !clip.pinned ? formatTimeRemaining(clip.expiresAt) : null;
-
   const isLongPlainText = smartType === 'text' && (text.length > 340 || text.split('\n').length > 6);
 
   return (
     <article
       data-testid={`clip-card-${clip.id}`}
       data-focused={focused ? 'true' : 'false'}
-      onClick={onFocus}
-      className={`clip-card group relative rounded-2xl p-4 ${recentlyCopied ? 'clip-copied-flash' : ''}`}
+      data-selected={selected ? 'true' : 'false'}
+      onClick={(e) => {
+        if (selectionMode && onToggleSelect) {
+          onToggleSelect(clip, e.shiftKey);
+        } else {
+          onFocus();
+        }
+      }}
+      className={`clip-card group relative rounded-2xl p-4 ${selectionMode ? 'cursor-pointer select-none' : ''} ${
+        recentlyCopied ? 'clip-copied-flash' : ''
+      }`}
     >
-      {/* Card Header Row: Badge/Title + Shortcut Keycap + Quick Actions */}
+      {/* Card Header Row: Checkbox/Shortcut + Badge/Title + Quick Actions */}
       <div className="mb-2.5 flex items-start justify-between gap-3">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
-          {shortcutNumber !== null && (
-            <kbd
-              title={`Press ${shortcutNumber} to copy`}
-              className="kbd-cap shrink-0 text-[10px] opacity-75 group-hover:opacity-100"
+          {selectionMode ? (
+            <button
+              type="button"
+              role="checkbox"
+              aria-checked={selected}
+              aria-label={`Select clip ${title || clip.id}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggleSelect?.(clip, e.shiftKey);
+              }}
+              className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-md border transition-colors ${
+                selected
+                  ? 'border-[var(--accent-primary)] bg-[var(--accent-primary)] text-[var(--accent-on-primary)]'
+                  : 'border-white/25 bg-white/[0.04] text-transparent hover:border-white/40'
+              }`}
             >
-              {shortcutNumber}
-            </kbd>
+              <Check className="h-3.5 w-3.5" strokeWidth={3} />
+            </button>
+          ) : (
+            shortcutNumber !== null && (
+              <kbd
+                title={`Press ${shortcutNumber} to copy`}
+                className="kbd-cap shrink-0 text-[10px] opacity-75 group-hover:opacity-100"
+              >
+                {shortcutNumber}
+              </kbd>
+            )
           )}
 
           {clip.pinned && (
@@ -167,54 +204,56 @@ export const ClipCard: React.FC<ClipCardProps> = ({
         </div>
 
         {/* Action Strip */}
-        <div className="flex shrink-0 items-center gap-1">
-          {!isSealedBurn && (
-            <>
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onTogglePin(clip);
-                }}
-                aria-label={clip.pinned ? 'Unpin clip' : 'Pin clip'}
-                title={clip.pinned ? 'Unpin (P)' : 'Pin to Vault (P)'}
-                className={`flex h-7 w-7 items-center justify-center rounded-lg transition-colors ${
-                  clip.pinned
-                    ? 'text-[var(--accent-text)] hover:bg-white/10'
-                    : 'text-zinc-500 hover:bg-white/10 hover:text-zinc-200'
-                }`}
-              >
-                <Pin className="h-3.5 w-3.5" />
-              </button>
+        {!selectionMode && (
+          <div className="flex shrink-0 items-center gap-1">
+            {!isSealedBurn && (
+              <>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onTogglePin(clip);
+                  }}
+                  aria-label={clip.pinned ? 'Unpin clip' : 'Pin clip'}
+                  title={clip.pinned ? 'Unpin (P)' : 'Pin to Vault (P)'}
+                  className={`flex h-7 w-7 items-center justify-center rounded-lg transition-colors ${
+                    clip.pinned
+                      ? 'text-[var(--accent-text)] hover:bg-white/10'
+                      : 'text-zinc-500 hover:bg-white/10 hover:text-zinc-200'
+                  }`}
+                >
+                  <Pin className="h-3.5 w-3.5" />
+                </button>
 
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onEdit(clip);
-                }}
-                aria-label="Edit clip"
-                title="Edit clip (E)"
-                className="flex h-7 w-7 items-center justify-center rounded-lg text-zinc-500 transition-colors hover:bg-white/10 hover:text-zinc-200"
-              >
-                <Pencil className="h-3.5 w-3.5" />
-              </button>
-            </>
-          )}
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onEdit(clip);
+                  }}
+                  aria-label="Edit clip"
+                  title="Edit clip (E)"
+                  className="flex h-7 w-7 items-center justify-center rounded-lg text-zinc-500 transition-colors hover:bg-white/10 hover:text-zinc-200"
+                >
+                  <Pencil className="h-3.5 w-3.5" />
+                </button>
+              </>
+            )}
 
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              onDelete(clip);
-            }}
-            aria-label="Delete clip"
-            title="Delete (Del)"
-            className="flex h-7 w-7 items-center justify-center rounded-lg text-zinc-500 transition-colors hover:bg-rose-500/15 hover:text-rose-300"
-          >
-            <Trash2 className="h-3.5 w-3.5" />
-          </button>
-        </div>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onDelete(clip);
+              }}
+              aria-label="Delete clip"
+              title="Delete (Del)"
+              className="flex h-7 w-7 items-center justify-center rounded-lg text-zinc-500 transition-colors hover:bg-rose-500/15 hover:text-rose-300"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Main Smart Content Body */}
@@ -247,6 +286,7 @@ export const ClipCard: React.FC<ClipCardProps> = ({
           <button
             type="button"
             onClick={(e) => {
+              if (selectionMode && onToggleSelect) return;
               e.stopPropagation();
               onOpenLightbox(clip);
             }}
@@ -265,9 +305,9 @@ export const ClipCard: React.FC<ClipCardProps> = ({
                 </span>
               </>
             ) : (
-              <div className="flex flex-col items-center gap-2 text-xs text-zinc-500">
-                <Loader2 className="h-5 w-5 animate-spin" style={{ color: 'var(--accent-primary)' }} />
-                <span>{clip.blobReady ? 'Decrypting thumbnail…' : 'Encrypting & uploading…'}</span>
+              <div className="thumb-shimmer flex h-full w-full flex-col items-center justify-center gap-1.5 text-[11px] font-medium text-zinc-400">
+                <ImageIcon className="h-5 w-5 opacity-45" />
+                <span>{clip.blobReady ? 'Decrypting preview…' : 'Encrypting & uploading…'}</span>
               </div>
             )}
           </button>
@@ -302,6 +342,22 @@ export const ClipCard: React.FC<ClipCardProps> = ({
                 {recentlyCopied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
                 {recentlyCopied ? 'Copied PNG' : 'Copy Image'}
               </button>
+
+              {onDownloadImage && (
+                <button
+                  type="button"
+                  disabled={!clip.blobReady}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onDownloadImage(clip);
+                  }}
+                  aria-label="Download image"
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-white/10 bg-white/[0.05] px-3 py-1.5 text-xs font-medium text-zinc-200 transition-colors hover:border-white/20 hover:bg-white/[0.1] disabled:opacity-45"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  Download
+                </button>
+              )}
 
               <button
                 type="button"

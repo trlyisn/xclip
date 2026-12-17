@@ -16,7 +16,7 @@ interface BrandConfig {
 }
 
 const DEFAULT_BRAND: BrandConfig = {
-  displayName: 'xclip.lol',
+  displayName: 'xclip',
   shortName: 'xclip',
   slug: 'xclip',
   domain: 'xclip.lol',

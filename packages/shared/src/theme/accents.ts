@@ -15,6 +15,8 @@ export interface AccentTheme {
   readonly text: string;
   /** Foreground text/icon color rendered on top of `primary` */
   readonly onPrimary: string;
+  /** Rich mid-dark accent background with WCAG >= 4.5:1 contrast against #FFFFFF (for iOS UIPasteControl) */
+  readonly pasteBg: string;
   /** Subtle tinted glass surface */
   readonly surface: string;
   /** Active pill/tab glass surface */
@@ -49,6 +51,7 @@ export const ACCENT_THEMES: Readonly<Record<AccentId, AccentTheme>> = {
     primary: '#4F9DFF',
     text: '#7AB8FF',
     onPrimary: '#05050A',
+    pasteBg: '#1D5FD6',
     surface: 'rgba(79, 157, 255, 0.12)',
     surfaceStrong: 'rgba(79, 157, 255, 0.22)',
     tint: 'rgba(79, 157, 255, 0.16)',
@@ -63,6 +66,7 @@ export const ACCENT_THEMES: Readonly<Record<AccentId, AccentTheme>> = {
     primary: '#A78BFA',
     text: '#C4B5FD',
     onPrimary: '#05050A',
+    pasteBg: '#6D42D8',
     surface: 'rgba(167, 139, 250, 0.12)',
     surfaceStrong: 'rgba(167, 139, 250, 0.22)',
     tint: 'rgba(167, 139, 250, 0.16)',
@@ -77,6 +81,7 @@ export const ACCENT_THEMES: Readonly<Record<AccentId, AccentTheme>> = {
     primary: '#34D399',
     text: '#6EE7B7',
     onPrimary: '#05050A',
+    pasteBg: '#0F7659',
     surface: 'rgba(52, 211, 153, 0.12)',
     surfaceStrong: 'rgba(52, 211, 153, 0.22)',
     tint: 'rgba(52, 211, 153, 0.16)',
@@ -91,6 +96,7 @@ export const ACCENT_THEMES: Readonly<Record<AccentId, AccentTheme>> = {
     primary: '#FBBF24',
     text: '#FCD34D',
     onPrimary: '#05050A',
+    pasteBg: '#9A5B04',
     surface: 'rgba(251, 191, 36, 0.12)',
     surfaceStrong: 'rgba(251, 191, 36, 0.22)',
     tint: 'rgba(251, 191, 36, 0.16)',
@@ -105,6 +111,7 @@ export const ACCENT_THEMES: Readonly<Record<AccentId, AccentTheme>> = {
     primary: '#FB7185',
     text: '#FDA4AF',
     onPrimary: '#05050A',
+    pasteBg: '#C4244B',
     surface: 'rgba(251, 113, 133, 0.12)',
     surfaceStrong: 'rgba(251, 113, 133, 0.22)',
     tint: 'rgba(251, 113, 133, 0.16)',
@@ -119,6 +126,7 @@ export const ACCENT_THEMES: Readonly<Record<AccentId, AccentTheme>> = {
     primary: '#38BDF8',
     text: '#7DD3FC',
     onPrimary: '#05050A',
+    pasteBg: '#0E6BA8',
     surface: 'rgba(56, 189, 248, 0.12)',
     surfaceStrong: 'rgba(56, 189, 248, 0.22)',
     tint: 'rgba(56, 189, 248, 0.16)',

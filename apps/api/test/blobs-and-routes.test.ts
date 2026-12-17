@@ -105,10 +105,14 @@ describe('Zero-Buffer Blob Streaming, CORS & SPA Routing', () => {
       env,
     );
     expect(mismatch.status).toBe(400);
-    const healthAfterErr = (await (
-      await app.request('/api/v1/health', { method: 'GET' }, env)
-    ).json()) as { storage: { usedBytes: number } };
-    expect(healthAfterErr.storage.usedBytes).toBe(0);
+    const storageAfterErr = (await (
+      await app.request(
+        `/api/v1/vault/${VAULT_ID}/storage`,
+        { method: 'GET', headers: { Authorization: `Bearer ${deviceToken}` } },
+        env,
+      )
+    ).json()) as { usedBytes: number };
+    expect(storageAfterErr.usedBytes).toBe(0);
 
     // 5. Valid encrypted full + thumb upload & download round-trip
     const fullBytes = new Uint8Array(256);
@@ -185,10 +189,14 @@ describe('Zero-Buffer Blob Streaming, CORS & SPA Routing', () => {
     expect(putThumb2.status).toBe(200);
     expect(blobs.objects.size).toBe(2);
 
-    const healthAfterOverwrite = (await (
-      await app.request('/api/v1/health', { method: 'GET' }, env)
-    ).json()) as { storage: { usedBytes: number } };
-    expect(healthAfterOverwrite.storage.usedBytes).toBe(336);
+    const storageAfterOverwrite = (await (
+      await app.request(
+        `/api/v1/vault/${VAULT_ID}/storage`,
+        { method: 'GET', headers: { Authorization: `Bearer ${deviceToken}` } },
+        env,
+      )
+    ).json()) as { usedBytes: number };
+    expect(storageAfterOverwrite.usedBytes).toBe(336);
   });
 
   it('batches R2 deletions in chunks of 500 keys (1 subrequest per 500 keys)', async () => {
@@ -208,10 +216,10 @@ describe('Zero-Buffer Blob Streaming, CORS & SPA Routing', () => {
     expect((bucket.deleteCalls[1] as string[]).length).toBe(20);
   });
 
-  it('serves CORS headers for Vite dev server and delegates non-API paths to ASSETS SPA', async () => {
+  it('enforces strict default CORS (allows xclip.lol/localhost, rejects arbitrary origins) and delegates non-API paths to ASSETS SPA', async () => {
     const { app, env, assetRequests } = await setupVault();
 
-    // CORS preflight for local Vite dev server
+    // CORS preflight for local Vite dev server includes CF Access headers
     const preflight = await app.request(
       '/api/v1/health',
       {
@@ -219,25 +227,47 @@ describe('Zero-Buffer Blob Streaming, CORS & SPA Routing', () => {
         headers: {
           Origin: 'http://localhost:5173',
           'Access-Control-Request-Method': 'POST',
-          'Access-Control-Request-Headers': 'Authorization, Content-Type',
+          'Access-Control-Request-Headers':
+            'Authorization, Content-Type, CF-Access-Client-Id, CF-Access-Client-Secret',
         },
       },
       env,
     );
     expect(preflight.status).toBe(204);
     expect(preflight.headers.get('Access-Control-Allow-Origin')).toBe('http://localhost:5173');
+    const allowHeaders = preflight.headers.get('Access-Control-Allow-Headers') ?? '';
+    expect(allowHeaders).toContain('CF-Access-Client-Id');
+    expect(allowHeaders).toContain('CF-Access-Client-Secret');
+    expect(allowHeaders).toContain('Cf-Access-Jwt-Assertion');
 
-    // Actual API GET includes CORS origin
-    const health = await app.request(
+    // Production origin https://xclip.lol is explicitly allowed
+    const prodCors = await app.request(
       '/api/v1/health',
       {
         method: 'GET',
-        headers: { Origin: 'http://localhost:5173' },
+        headers: { Origin: 'https://xclip.lol' },
       },
       env,
     );
-    expect(health.status).toBe(200);
-    expect(health.headers.get('Access-Control-Allow-Origin')).toBe('http://localhost:5173');
+    expect(prodCors.status).toBe(200);
+    expect(prodCors.headers.get('Access-Control-Allow-Origin')).toBe('https://xclip.lol');
+
+    // Arbitrary third-party origin is NOT reflected
+    const evilCors = await app.request(
+      '/api/v1/health',
+      {
+        method: 'GET',
+        headers: { Origin: 'https://evil-attacker.example' },
+      },
+      env,
+    );
+    expect(evilCors.status).toBe(200);
+    expect(evilCors.headers.get('Access-Control-Allow-Origin')).toBeNull();
+
+    // Native / non-CORS request (no Origin header) does NOT receive wildcard *
+    const noOrigin = await app.request('/api/v1/health', { method: 'GET' }, env);
+    expect(noOrigin.status).toBe(200);
+    expect(noOrigin.headers.get('Access-Control-Allow-Origin')).toBeNull();
 
     // Unknown /api/* returns JSON 404 (never HTML SPA fallback)
     const missingApi = await app.request('/api/v1/does-not-exist', { method: 'GET' }, env);
