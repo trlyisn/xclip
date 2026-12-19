@@ -6,8 +6,10 @@ import {
   type CfAccessCredentials,
   type DeviceRecord,
   type VaultSettings,
+  type VaultStorageStatusResponse,
 } from '@xclip/shared';
 import {
+  Bell,
   ChevronLeft,
   ChevronRight,
   Clock,
@@ -39,10 +41,14 @@ interface SettingsDrawerProps {
   devices: DeviceRecord[];
   devicesLoading: boolean;
   vaultSettings: VaultSettings;
+  storageStatus?: VaultStorageStatusResponse | null;
+  storageLoading?: boolean;
+  unpinnedCount?: number;
   cfAccess: CfAccessCredentials | null;
   accentId: AccentId;
   auroraEnabled: boolean;
   imageQuality: ImageQualityPreset;
+  desktopNotifications?: boolean;
   cacheStats: { clipCount: number; blobCount: number; blobBytes: number };
   canInstallPwa: boolean;
   onClose: () => void;
@@ -51,9 +57,12 @@ interface SettingsDrawerProps {
   onRotateVaultKey: () => Promise<void>;
   onSaveCfAccess: (creds: CfAccessCredentials | null) => void;
   onUpdateDefaultTtl: (ttlMs: number | null) => Promise<void>;
+  onRefreshStorage?: () => Promise<void>;
+  onClearUnpinned?: () => Promise<void>;
   onSetAccent: (accent: AccentId) => void;
   onToggleAurora: (enabled: boolean) => void;
   onSetImageQuality: (preset: ImageQualityPreset) => void;
+  onToggleDesktopNotifications?: (enabled: boolean) => Promise<void>;
   onClearCache: () => Promise<void>;
   onInstallPwa: () => Promise<void>;
   onSignOutAndWipe: () => Promise<void>;
@@ -73,10 +82,14 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
   devices,
   devicesLoading,
   vaultSettings,
+  storageStatus = null,
+  storageLoading = false,
+  unpinnedCount = 0,
   cfAccess,
   accentId,
   auroraEnabled,
   imageQuality,
+  desktopNotifications = false,
   cacheStats,
   canInstallPwa,
   onClose,
@@ -85,9 +98,12 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
   onRotateVaultKey,
   onSaveCfAccess,
   onUpdateDefaultTtl,
+  onRefreshStorage,
+  onClearUnpinned,
   onSetAccent,
   onToggleAurora,
   onSetImageQuality,
+  onToggleDesktopNotifications,
   onClearCache,
   onInstallPwa,
   onSignOutAndWipe,
@@ -96,6 +112,8 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
   const [confirmRotate, setConfirmRotate] = useState(false);
   const [rotating, setRotating] = useState(false);
   const [confirmWipe, setConfirmWipe] = useState(false);
+  const [confirmClearUnpinned, setConfirmClearUnpinned] = useState(false);
+  const [clearingUnpinned, setClearingUnpinned] = useState(false);
   const [revokingId, setRevokingId] = useState<string | null>(null);
   const [savingTtl, setSavingTtl] = useState(false);
   const [clearingCache, setClearingCache] = useState(false);
@@ -109,6 +127,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
       setSection('summary');
       setConfirmRotate(false);
       setConfirmWipe(false);
+      setConfirmClearUnpinned(false);
       setRevokingId(null);
       setEditingCf(false);
     } else {
@@ -623,6 +642,37 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                 </button>
               </div>
 
+              {/* Desktop Notifications Toggle */}
+              {onToggleDesktopNotifications && (
+                <div className="flex items-center justify-between gap-4 rounded-2xl border border-white/10 bg-white/[0.04] px-4 py-3.5">
+                  <div className="flex items-center gap-3">
+                    <Bell className="h-4 w-4" style={{ color: 'var(--accent-text)' }} />
+                    <div>
+                      <div className="text-sm font-medium text-white">Desktop Notifications</div>
+                      <div className="text-xs text-zinc-400">
+                        Alert when a clip arrives from iPhone while this tab is hidden
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={desktopNotifications}
+                    aria-label="Toggle desktop notifications"
+                    onClick={() => void onToggleDesktopNotifications(!desktopNotifications)}
+                    className={`relative h-6 w-11 shrink-0 rounded-full transition-colors ${
+                      desktopNotifications ? 'bg-[var(--accent-primary)]' : 'bg-white/15'
+                    }`}
+                  >
+                    <span
+                      className={`absolute top-0.5 left-0.5 h-5 w-5 rounded-full bg-white shadow transition-transform ${
+                        desktopNotifications ? 'translate-x-5' : 'translate-x-0'
+                      }`}
+                    />
+                  </button>
+                </div>
+              )}
+
               {/* Image Upload Quality */}
               <div>
                 <h3 className="mb-2.5 text-xs font-semibold tracking-wider text-zinc-400 uppercase">
@@ -682,6 +732,102 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                   </span>
                 </div>
               </div>
+
+              {/* Cloudflare R2 Storage Usage */}
+              {storageStatus && (() => {
+                const maxBytes = Math.max(1, storageStatus.maxBytes);
+                const pct = Math.min(100, Math.max(0, (storageStatus.usedBytes / maxBytes) * 100));
+                const barColor =
+                  pct >= 92 ? '#f43f5e' : pct >= 80 ? '#f59e0b' : 'var(--accent-primary)';
+                return (
+                  <div
+                    data-testid="r2-storage-card"
+                    className="space-y-2.5 rounded-2xl border border-white/10 bg-white/[0.04] p-4 text-xs"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-white">Cloudflare R2 Storage</span>
+                      {onRefreshStorage && (
+                        <button
+                          type="button"
+                          disabled={storageLoading}
+                          onClick={() => void onRefreshStorage()}
+                          aria-label="Refresh R2 storage"
+                          className="inline-flex items-center gap-1 text-[11px] text-zinc-400 hover:text-white disabled:opacity-50"
+                        >
+                          <RefreshCw className={`h-3 w-3 ${storageLoading ? 'animate-spin' : ''}`} />
+                          Refresh
+                        </button>
+                      )}
+                    </div>
+                    <div className="h-2 w-full overflow-hidden rounded-full bg-white/10">
+                      <div
+                        className="h-full rounded-full transition-all duration-300"
+                        style={{ width: `${Math.max(pct > 0 ? 2 : 0, pct)}%`, background: barColor }}
+                      />
+                    </div>
+                    <div className="flex items-center justify-between font-mono text-[11px] text-zinc-400">
+                      <span>
+                        {formatBytes(storageStatus.usedBytes)} / {formatBytes(storageStatus.maxBytes)}
+                      </span>
+                      <span>{pct < 0.1 && pct > 0 ? '<0.1' : pct.toFixed(1)}%</span>
+                    </div>
+                  </div>
+                );
+              })()}
+
+              {/* Clear Unpinned Stream */}
+              {onClearUnpinned && (
+                <div className="rounded-2xl border border-amber-400/20 bg-amber-500/[0.06] p-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-xs font-semibold text-amber-100">Clear Unpinned Stream</h3>
+                    <span className="font-mono text-[11px] text-amber-200/80">
+                      {unpinnedCount} {unpinnedCount === 1 ? 'clip' : 'clips'}
+                    </span>
+                  </div>
+                  <p className="mt-1 text-xs leading-relaxed text-amber-200/70">
+                    Deletes temporary stream clips &amp; screenshots across devices. Pinned Vault
+                    snippets stay untouched.
+                  </p>
+                  {!confirmClearUnpinned ? (
+                    <button
+                      type="button"
+                      disabled={unpinnedCount === 0 || clearingUnpinned}
+                      onClick={() => setConfirmClearUnpinned(true)}
+                      className="mt-3 inline-flex items-center gap-1.5 rounded-xl border border-amber-300/35 bg-amber-500/20 px-3.5 py-2 text-xs font-semibold text-amber-50 hover:bg-amber-500/30 disabled:opacity-40"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      Clear Unpinned ({unpinnedCount})
+                    </button>
+                  ) : (
+                    <div className="mt-3 flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={clearingUnpinned}
+                        onClick={async () => {
+                          setClearingUnpinned(true);
+                          try {
+                            await onClearUnpinned();
+                            setConfirmClearUnpinned(false);
+                          } finally {
+                            setClearingUnpinned(false);
+                          }
+                        }}
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-amber-400 px-3.5 py-2 text-xs font-semibold text-black hover:bg-amber-300 disabled:opacity-50"
+                      >
+                        {clearingUnpinned ? 'Clearing…' : 'Confirm Clear'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={clearingUnpinned}
+                        onClick={() => setConfirmClearUnpinned(false)}
+                        className="rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-xs text-zinc-300 hover:bg-white/10"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
 
               <button
                 type="button"

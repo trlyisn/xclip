@@ -979,20 +979,53 @@ function AppearanceSheetContent({ accent }: { accent: AccentTheme }) {
 /* -------------------------------------------------------------------------- */
 
 function AboutSheetContent({
+  accent,
   versionLabel,
   onClose,
 }: {
+  accent: AccentTheme;
   versionLabel: string;
   onClose: () => void;
 }) {
   const serverUrl = useVaultStore((s) => s.serverUrl);
   const vaultId = useVaultStore((s) => s.vaultId);
   const clipCount = useVaultStore((s) => s.clips.length);
+  const unpinnedCount = useVaultStore((s) => s.clips.filter((c) => !c.pinned).length);
+  const storageStatus = useVaultStore((s) => s.storageStatus);
+  const refreshStorageStatus = useVaultStore((s) => s.refreshStorageStatus);
+  const clearUnpinnedClips = useVaultStore((s) => s.clearUnpinnedClips);
   const wipeDevice = useVaultStore((s) => s.wipeDevice);
   const hapticsEnabled = useSettingsStore((s) => s.hapticsEnabled);
   const showToast = useToastStore((s) => s.show);
 
   const [cacheStats, setCacheStats] = useState(() => getImageCacheStats());
+
+  useEffect(() => {
+    void refreshStorageStatus();
+  }, [refreshStorageStatus]);
+
+  const handleClearUnpinned = () => {
+    if (unpinnedCount === 0) return;
+    Alert.alert(
+      'Clear Unpinned Stream?',
+      `Deletes ${unpinnedCount} temporary stream ${unpinnedCount === 1 ? 'clip' : 'clips'} across devices. Pinned Vault snippets stay untouched.`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Clear Unpinned',
+          style: 'destructive',
+          onPress: () => {
+            void clearUnpinnedClips().then((count) => {
+              triggerHapticSuccess(hapticsEnabled);
+              showToast(`Cleared ${count} unpinned ${count === 1 ? 'clip' : 'clips'}`, {
+                tone: 'success',
+              });
+            });
+          },
+        },
+      ]
+    );
+  };
 
   const handleClearCache = () => {
     clearImageCache();
@@ -1055,6 +1088,48 @@ function AboutSheetContent({
           </Text>
         </View>
       </View>
+
+      {storageStatus ? (() => {
+        const maxBytes = Math.max(1, storageStatus.maxBytes);
+        const pct = Math.min(100, Math.max(0, (storageStatus.usedBytes / maxBytes) * 100));
+        const barColor =
+          pct >= 92 ? OLED.danger : pct >= 80 ? OLED.warning : accent.primary;
+        return (
+          <View style={styles.groupBox}>
+            <View style={styles.rowBetween}>
+              <Text style={styles.groupLabel}>R2 Cloud Storage</Text>
+              <Text style={styles.kvValMono}>
+                {pct < 0.1 && pct > 0 ? '<0.1' : pct.toFixed(1)}%
+              </Text>
+            </View>
+            <View style={styles.storageTrack}>
+              <View
+                style={[
+                  styles.storageFill,
+                  { width: `${Math.max(pct > 0 ? 2 : 0, pct)}%`, backgroundColor: barColor },
+                ]}
+              />
+            </View>
+            <Text style={styles.caption}>
+              {formatBytes(storageStatus.usedBytes)} / {formatBytes(storageStatus.maxBytes)} used
+            </Text>
+          </View>
+        );
+      })() : null}
+
+      <Pressable
+        onPress={handleClearUnpinned}
+        disabled={unpinnedCount === 0}
+        style={({ pressed }) => [
+          styles.secondaryBtn,
+          { opacity: unpinnedCount === 0 ? 0.4 : pressed ? 0.72 : 1 },
+        ]}
+      >
+        <Ionicons name="sparkles-outline" size={16} color={OLED.warning} />
+        <Text style={[styles.secondaryBtnText, { color: OLED.warning }]}>
+          Clear Unpinned Stream ({unpinnedCount})
+        </Text>
+      </Pressable>
 
       <Pressable
         onPress={handleClearCache}
@@ -1141,7 +1216,7 @@ export function SettingsModalSheets({
       ) : activeSheet.kind === 'appearance' ? (
         <AppearanceSheetContent accent={accent} />
       ) : (
-        <AboutSheetContent versionLabel={versionLabel} onClose={onClose} />
+        <AboutSheetContent accent={accent} versionLabel={versionLabel} onClose={onClose} />
       )}
     </GlassModalSheet>
   );
@@ -1515,5 +1590,16 @@ const styles = StyleSheet.create({
     fontFamily: FONTS.mono,
     fontSize: 12.5,
     fontWeight: '600',
+  },
+  storageTrack: {
+    height: 7,
+    width: '100%',
+    borderRadius: RADII.pill,
+    backgroundColor: 'rgba(255, 255, 255, 0.10)',
+    overflow: 'hidden',
+  },
+  storageFill: {
+    height: '100%',
+    borderRadius: RADII.pill,
   },
 });

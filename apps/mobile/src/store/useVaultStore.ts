@@ -26,6 +26,7 @@ import {
   type OfflineMutation,
   type RealtimeStatus,
   type SyncEvent,
+  type VaultStorageStatusResponse,
   type WireClip,
 } from '@xclip/shared';
 import { mobileCryptoAdapter } from '@/services/crypto';
@@ -83,6 +84,7 @@ export interface VaultState {
   lastSyncedAt: number;
   lastSyncError: string | null;
   syncing: boolean;
+  storageStatus: VaultStorageStatusResponse | null;
 
   hydrateVault: () => Promise<void>;
   createNewVault: (
@@ -124,10 +126,12 @@ export interface VaultState {
   togglePin: (clipId: string) => Promise<void>;
   deleteClip: (clipId: string) => Promise<LocalClip | null>;
   deleteClips: (clipIds: string[]) => Promise<number>;
+  clearUnpinnedClips: () => Promise<number>;
   restoreDeletedClip: (clip: LocalClip) => Promise<void>;
   consumeBurnClip: (clipId: string) => Promise<string>;
   ensureImageLoaded: (clipId: string, variant: BlobVariant) => Promise<string | null>;
   refreshDevices: () => Promise<void>;
+  refreshStorageStatus: () => Promise<void>;
   revokeDevice: (deviceId: string) => Promise<void>;
   updateServerUrl: (nextUrl: string) => Promise<void>;
   updateRetentionTtl: (ttlMs: number | null) => Promise<void>;
@@ -508,6 +512,7 @@ export const useVaultStore = create<VaultState>((set, get) => {
     lastSyncedAt: 0,
     lastSyncError: null,
     syncing: false,
+    storageStatus: null,
 
     hydrateVault: async () => {
       try {
@@ -1211,6 +1216,16 @@ export const useVaultStore = create<VaultState>((set, get) => {
       return existingIds.length;
     },
 
+    clearUnpinnedClips: async () => {
+      const ids = get()
+        .clips.filter((c) => !c.pinned)
+        .map((c) => c.id);
+      if (ids.length === 0) return 0;
+      const count = await get().deleteClips(ids);
+      void get().refreshStorageStatus();
+      return count;
+    },
+
     restoreDeletedClip: async (clip) => {
       if (clip.kind === 'text' && clip.payload?.text) {
         await get().createTextClip({
@@ -1288,6 +1303,16 @@ export const useVaultStore = create<VaultState>((set, get) => {
       if (!apiClient) return;
       const res = await apiClient.listDevices();
       set({ devices: res.devices });
+    },
+
+    refreshStorageStatus: async () => {
+      if (!apiClient) return;
+      try {
+        const storageStatus = await apiClient.getStorageStatus();
+        set({ storageStatus });
+      } catch {
+        // Non-fatal telemetry refresh
+      }
     },
 
     revokeDevice: async (targetDeviceId) => {
@@ -1382,6 +1407,7 @@ export const useVaultStore = create<VaultState>((set, get) => {
         clips: [],
         pendingCount: 0,
         lastSyncedAt: 0,
+        storageStatus: null,
         realtimeStatus: 'revoked',
       });
     },
@@ -1419,6 +1445,7 @@ export const useVaultStore = create<VaultState>((set, get) => {
         pendingCount: 0,
         lastSyncedAt: 0,
         lastSyncError: null,
+        storageStatus: null,
       });
     },
   };

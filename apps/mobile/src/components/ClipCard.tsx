@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useRef } from 'react';
 import {
   Linking,
   Pressable,
@@ -6,6 +6,9 @@ import {
   Text,
   View,
 } from 'react-native';
+import ReanimatedSwipeable, {
+  type SwipeableMethods,
+} from 'react-native-gesture-handler/ReanimatedSwipeable';
 import { Image } from 'expo-image';
 import { Ionicons } from '@expo/vector-icons';
 import type { AccentTheme, LocalClip } from '@xclip/shared';
@@ -54,6 +57,8 @@ export const ClipCard = React.memo(function ClipCard({
   onDelete,
   onRequestThumb,
 }: ClipCardProps) {
+  const swipeableRef = useRef<SwipeableMethods | null>(null);
+
   useEffect(() => {
     if (clip.kind === 'image' && clip.blobReady && !clip.localThumbUri) {
       onRequestThumb?.(clip.id);
@@ -67,8 +72,78 @@ export const ClipCard = React.memo(function ClipCard({
   const text = payload?.text ?? '';
   const tags = payload?.tags ?? [];
 
-  if (isSealedBurn) {
+  const renderLeftActions = (
+    _progress: unknown,
+    _translation: unknown,
+    swipeable: SwipeableMethods
+  ) => (
+    <Pressable
+      onPress={() => {
+        swipeable.close();
+        onTogglePin(clip);
+      }}
+      style={[
+        styles.swipeAction,
+        styles.swipeLeftAction,
+        { backgroundColor: accent.tint, borderColor: accent.border },
+      ]}
+    >
+      <Ionicons
+        name={clip.pinned ? 'bookmark-outline' : 'bookmark'}
+        size={19}
+        color={accent.text}
+      />
+      <Text style={[styles.swipeActionText, { color: accent.text }]}>
+        {clip.pinned ? 'Unpin' : 'Pin'}
+      </Text>
+    </Pressable>
+  );
+
+  const renderRightActions = (
+    _progress: unknown,
+    _translation: unknown,
+    swipeable: SwipeableMethods
+  ) => (
+    <Pressable
+      onPress={() => {
+        swipeable.close();
+        onDelete(clip);
+      }}
+      style={[styles.swipeAction, styles.swipeRightAction]}
+    >
+      <Ionicons name="trash-outline" size={19} color={OLED.danger} />
+      <Text style={[styles.swipeActionText, { color: OLED.danger }]}>Delete</Text>
+    </Pressable>
+  );
+
+  const wrapSwipeable = (node: React.ReactElement) => {
+    if (selectionMode) return node;
     return (
+      <ReanimatedSwipeable
+        ref={swipeableRef}
+        friction={2}
+        leftThreshold={56}
+        rightThreshold={56}
+        overshootLeft={false}
+        overshootRight={false}
+        renderLeftActions={!isSealedBurn ? renderLeftActions : undefined}
+        renderRightActions={renderRightActions}
+        onSwipeableOpen={(direction) => {
+          swipeableRef.current?.close();
+          if (direction === 'right' && !isSealedBurn) {
+            onTogglePin(clip);
+          } else if (direction === 'left') {
+            onDelete(clip);
+          }
+        }}
+      >
+        {node}
+      </ReanimatedSwipeable>
+    );
+  };
+
+  if (isSealedBurn) {
+    return wrapSwipeable(
       <Pressable
         onPress={selectionMode ? () => onToggleSelect?.(clip) : undefined}
         disabled={!selectionMode}
@@ -144,7 +219,7 @@ export const ClipCard = React.memo(function ClipCard({
         ? accent.border
         : OLED.specularBorder;
 
-  return (
+  return wrapSwipeable(
     <Pressable
       onPress={() => {
         if (selectionMode) {
@@ -483,6 +558,26 @@ export const ClipCard = React.memo(function ClipCard({
 });
 
 const styles = StyleSheet.create({
+  swipeAction: {
+    width: 84,
+    borderRadius: RADII.lg,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 4,
+  },
+  swipeLeftAction: {
+    marginRight: SPACING.sm,
+  },
+  swipeRightAction: {
+    marginLeft: SPACING.sm,
+    backgroundColor: OLED.dangerSoft,
+    borderColor: OLED.dangerBorder,
+  },
+  swipeActionText: {
+    fontSize: 11.5,
+    fontWeight: '700',
+  },
   card: {
     borderRadius: RADII.lg,
     borderWidth: 1,

@@ -265,6 +265,12 @@ describe('Settings hydration, encrypted cache & offline queue', () => {
           headers: { 'Content-Type': 'application/json' },
         });
       }
+      if (_url.includes('/storage')) {
+        return new Response(
+          JSON.stringify({ usedBytes: 2048, maxBytes: 5368709120, singleTenant: true }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
       return new Response(JSON.stringify({ ticket: 't1', expiresAt: Date.now() + 30_000 }), {
         status: 200,
         headers: { 'Content-Type': 'application/json' },
@@ -281,6 +287,19 @@ describe('Settings hydration, encrypted cache & offline queue', () => {
       const stored = JSON.parse(secureStoreMap.get(SECURE_STORAGE_KEYS.vaultCredentials)!);
       expect(stored.cfAccessClientId).toBe('cid-123.access');
       expect(stored.cfAccessClientSecret).toBe('csec-456');
+
+      await useVaultStore.getState().refreshStorageStatus();
+      expect(useVaultStore.getState().storageStatus).toEqual({
+        usedBytes: 2048,
+        maxBytes: 5368709120,
+        singleTenant: true,
+      });
+
+      const pinned = await useVaultStore.getState().createTextClip({ text: 'keep me', pinned: true });
+      await useVaultStore.getState().createTextClip({ text: 'drop me', pinned: false });
+      const clearedCount = await useVaultStore.getState().clearUnpinnedClips();
+      expect(clearedCount).toBe(1);
+      expect(useVaultStore.getState().clips.map((c) => c.id)).toEqual([pinned.id]);
 
       await useVaultStore.getState().updateCfAccess(null);
       expect(useVaultStore.getState().cfAccessClientId).toBeNull();

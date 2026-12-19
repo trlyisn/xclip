@@ -28,6 +28,7 @@ import {
   type RealtimeStatus,
   type SyncEvent,
   type VaultSettings,
+  type VaultStorageStatusResponse,
   type WireClip,
 } from '@xclip/shared';
 import type { ClipEditorInitial } from '../components/ClipEditorModal';
@@ -83,6 +84,7 @@ export interface StoredPreferences {
   accentId: AccentId;
   auroraEnabled: boolean;
   imageQuality: ImageQualityPreset;
+  desktopNotifications: boolean;
 }
 
 export type AppLifecycleStatus = 'booting' | 'onboarding' | 'ready' | 'revoked';
@@ -105,6 +107,7 @@ const DEFAULT_PREFERENCES: StoredPreferences = {
   accentId: DEFAULT_ACCENT_ID,
   auroraEnabled: true,
   imageQuality: 'balanced',
+  desktopNotifications: false,
 };
 
 const DEFAULT_VAULT_SETTINGS: VaultSettings = {
@@ -276,11 +279,15 @@ export interface AppStoreState {
   devices: DeviceRecord[];
   devicesLoading: boolean;
   vaultSettings: VaultSettings;
+  storageStatus: VaultStorageStatusResponse | null;
+  storageLoading: boolean;
   connectionStatus: 'connected' | 'connecting' | 'reconnecting' | 'offline';
   queuedCount: number;
+  unreadCount: number;
   accentId: AccentId;
   auroraEnabled: boolean;
   imageQuality: ImageQualityPreset;
+  desktopNotifications: boolean;
   cacheStats: { clipCount: number; blobCount: number; blobBytes: number };
 
   // UI View State
@@ -344,10 +351,14 @@ export interface AppStoreState {
   revokeDevice: (deviceId: string) => Promise<void>;
   rotateVaultKey: () => Promise<void>;
   updateDefaultTtl: (ttlMs: number | null) => Promise<void>;
+  loadStorageStatus: () => Promise<void>;
+  clearUnpinnedClips: () => Promise<void>;
+  clearUnread: () => void;
 
   setAccent: (accentId: AccentId) => void;
   toggleAurora: (enabled: boolean) => void;
   setImageQuality: (quality: ImageQualityPreset) => void;
+  setDesktopNotifications: (enabled: boolean) => Promise<void>;
   clearLocalCache: () => Promise<void>;
   signOutAndWipe: () => Promise<void>;
   handleDeviceRevoked: () => Promise<void>;
@@ -512,6 +523,40 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       if (decoded.kind === 'image' && decoded.blobReady) {
         void get().ensureThumbUrl(decoded);
       }
+      if (
+        event.type === 'clip.created' &&
+        event.clip.deviceId !== creds.deviceId &&
+        typeof document !== 'undefined' &&
+        document.hidden
+      ) {
+        set((state) => ({ unreadCount: state.unreadCount + 1 }));
+        if (
+          get().desktopNotifications &&
+          typeof Notification !== 'undefined' &&
+          Notification.permission === 'granted'
+        ) {
+          const body = decoded.sealed || decoded.burnAfterCopy
+            ? 'Sealed burn-after-paste clip received'
+            : decoded.kind === 'image'
+              ? 'New encrypted image received'
+              : decoded.payload?.smartType === 'otp' && decoded.payload?.smartMeta?.otpCode
+                ? 'New 2FA verification code received'
+                : (decoded.payload?.text ?? 'New encrypted clip').slice(0, 96);
+          try {
+            const notif = new Notification('New clip on xclip', {
+              body,
+              tag: 'xclip-incoming',
+              silent: false,
+            });
+            notif.onclick = () => {
+              window.focus();
+              notif.close();
+            };
+          } catch {
+            // Non-critical browser notification error
+          }
+        }
+      }
       return;
     }
 
@@ -663,11 +708,15 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     devices: [],
     devicesLoading: false,
     vaultSettings: DEFAULT_VAULT_SETTINGS,
+    storageStatus: null,
+    storageLoading: false,
     connectionStatus: 'offline',
     queuedCount: 0,
+    unreadCount: 0,
     accentId: DEFAULT_PREFERENCES.accentId,
     auroraEnabled: DEFAULT_PREFERENCES.auroraEnabled,
     imageQuality: DEFAULT_PREFERENCES.imageQuality,
+    desktopNotifications: DEFAULT_PREFERENCES.desktopNotifications,
     cacheStats: { clipCount: 0, blobCount: 0, blobBytes: 0 },
 
     activeTab: 'stream',
@@ -694,6 +743,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         accentId: prefs.accentId,
         auroraEnabled: prefs.auroraEnabled,
         imageQuality: prefs.imageQuality,
+        desktopNotifications: Boolean(prefs.desktopNotifications),
       });
 
       const [creds, savedCfAccess] = await Promise.all([
@@ -1770,23 +1820,134 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       get().pushToast('Retention policy updated', 'success');
     },
 
+    loadStorageStatus: async () => {
+      if (!apiClient) return;
+      set({ storageLoading: true });
+      try {
+        const storageStatus = await apiClient.getStorageStatus();
+        set({ storageStatus, storageLoading: false });
+      } catch {
+        set({ storageLoading: false });
+      }
+    },
+
+    clearUnpinnedClips: async () => {
+      const unpinned = get().clips.filter((c) => !c.pinned);
+      if (unpinned.length === 0) {
+        get().pushToast('No unpinned clips to clear', 'default');
+        return;
+      }
+      const ids = unpinned.map((c) => c.id);
+      const idSet = new Set(ids);
+      for (const id of ids) {
+        const pending = pendingDeletes.get(id);
+        if (pending) {
+          clearTimeout(pending.timer);
+          pendingDeletes.delete(id);
+        }
+      }
+      set((state) => ({
+        clips: state.clips.filter((c) => !idSet.has(c.id)),
+        lightboxClipId:
+          state.lightboxClipId && idSet.has(state.lightboxClipId) ? null : state.lightboxClipId,
+      }));
+      await idbDeleteClips(ids);
+      if (apiClient) {
+        for (const id of ids) {
+          try {
+            await apiClient.deleteClip(id);
+          } catch (err) {
+            if (isNetworkFailure(err)) {
+              mutationQueue.enqueueDelete(id);
+            }
+          }
+        }
+        await persistQueue();
+      }
+      await Promise.all([get().refreshCacheStats(), get().loadStorageStatus()]);
+      get().pushToast(
+        `Cleared ${ids.length} unpinned ${ids.length === 1 ? 'clip' : 'clips'}`,
+        'success',
+      );
+    },
+
+    clearUnread: () => {
+      if (get().unreadCount > 0) set({ unreadCount: 0 });
+    },
+
     setAccent: (accentId) => {
       applyAccentThemeToRoot(accentId);
       set({ accentId });
-      const { auroraEnabled, imageQuality } = get();
-      void idbSetKv<StoredPreferences>(KV_PREFERENCES, { accentId, auroraEnabled, imageQuality });
+      const { auroraEnabled, imageQuality, desktopNotifications } = get();
+      void idbSetKv<StoredPreferences>(KV_PREFERENCES, {
+        accentId,
+        auroraEnabled,
+        imageQuality,
+        desktopNotifications,
+      });
     },
 
     toggleAurora: (auroraEnabled) => {
       set({ auroraEnabled });
-      const { accentId, imageQuality } = get();
-      void idbSetKv<StoredPreferences>(KV_PREFERENCES, { accentId, auroraEnabled, imageQuality });
+      const { accentId, imageQuality, desktopNotifications } = get();
+      void idbSetKv<StoredPreferences>(KV_PREFERENCES, {
+        accentId,
+        auroraEnabled,
+        imageQuality,
+        desktopNotifications,
+      });
     },
 
     setImageQuality: (imageQuality) => {
       set({ imageQuality });
-      const { accentId, auroraEnabled } = get();
-      void idbSetKv<StoredPreferences>(KV_PREFERENCES, { accentId, auroraEnabled, imageQuality });
+      const { accentId, auroraEnabled, desktopNotifications } = get();
+      void idbSetKv<StoredPreferences>(KV_PREFERENCES, {
+        accentId,
+        auroraEnabled,
+        imageQuality,
+        desktopNotifications,
+      });
+    },
+
+    setDesktopNotifications: async (enabled) => {
+      if (enabled) {
+        if (typeof Notification === 'undefined') {
+          get().pushToast('Browser notifications are not supported here', 'warning');
+          return;
+        }
+        let perm = Notification.permission;
+        if (perm === 'default') {
+          try {
+            perm = await Notification.requestPermission();
+          } catch {
+            perm = 'denied';
+          }
+        }
+        if (perm !== 'granted') {
+          set({ desktopNotifications: false });
+          const { accentId, auroraEnabled, imageQuality } = get();
+          void idbSetKv<StoredPreferences>(KV_PREFERENCES, {
+            accentId,
+            auroraEnabled,
+            imageQuality,
+            desktopNotifications: false,
+          });
+          get().pushToast('Notifications blocked in browser settings', 'warning');
+          return;
+        }
+      }
+      set({ desktopNotifications: enabled });
+      const { accentId, auroraEnabled, imageQuality } = get();
+      void idbSetKv<StoredPreferences>(KV_PREFERENCES, {
+        accentId,
+        auroraEnabled,
+        imageQuality,
+        desktopNotifications: enabled,
+      });
+      get().pushToast(
+        enabled ? 'Desktop notifications enabled' : 'Desktop notifications off',
+        enabled ? 'success' : 'default',
+      );
     },
 
     clearLocalCache: async () => {
@@ -1863,7 +2024,10 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     setPairModalOpen: (pairModalOpen) => set({ pairModalOpen }),
     setSettingsOpen: (settingsOpen) => {
       set({ settingsOpen });
-      if (settingsOpen) void get().refreshCacheStats();
+      if (settingsOpen) {
+        void get().refreshCacheStats();
+        void get().loadStorageStatus();
+      }
     },
     setShortcutsOpen: (shortcutsOpen) => set({ shortcutsOpen }),
     setEditorInitial: (editorInitial) => set({ editorInitial }),

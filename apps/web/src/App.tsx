@@ -33,11 +33,15 @@ export const App: React.FC = () => {
   const devices = useAppStore((s) => s.devices);
   const devicesLoading = useAppStore((s) => s.devicesLoading);
   const vaultSettings = useAppStore((s) => s.vaultSettings);
+  const storageStatus = useAppStore((s) => s.storageStatus);
+  const storageLoading = useAppStore((s) => s.storageLoading);
   const connectionStatus = useAppStore((s) => s.connectionStatus);
   const queuedCount = useAppStore((s) => s.queuedCount);
+  const unreadCount = useAppStore((s) => s.unreadCount);
   const accentId = useAppStore((s) => s.accentId);
   const auroraEnabled = useAppStore((s) => s.auroraEnabled);
   const imageQuality = useAppStore((s) => s.imageQuality);
+  const desktopNotifications = useAppStore((s) => s.desktopNotifications);
   const cacheStats = useAppStore((s) => s.cacheStats);
 
   const activeTab = useAppStore((s) => s.activeTab);
@@ -86,9 +90,13 @@ export const App: React.FC = () => {
   const revokeDevice = useAppStore((s) => s.revokeDevice);
   const rotateVaultKey = useAppStore((s) => s.rotateVaultKey);
   const updateDefaultTtl = useAppStore((s) => s.updateDefaultTtl);
+  const loadStorageStatus = useAppStore((s) => s.loadStorageStatus);
+  const clearUnpinnedClips = useAppStore((s) => s.clearUnpinnedClips);
+  const clearUnread = useAppStore((s) => s.clearUnread);
   const setAccent = useAppStore((s) => s.setAccent);
   const toggleAurora = useAppStore((s) => s.toggleAurora);
   const setImageQuality = useAppStore((s) => s.setImageQuality);
+  const setDesktopNotifications = useAppStore((s) => s.setDesktopNotifications);
   const clearLocalCache = useAppStore((s) => s.clearLocalCache);
   const signOutAndWipe = useAppStore((s) => s.signOutAndWipe);
   const acknowledgeRevoked = useAppStore((s) => s.acknowledgeRevoked);
@@ -205,6 +213,7 @@ export const App: React.FC = () => {
     }),
     [clips],
   );
+  const unpinnedCount = tabCounts.stream - tabCounts.pinned;
 
   const lightboxClip = useMemo(
     () => (lightboxClipId ? clips.find((c) => c.id === lightboxClipId) ?? null : null),
@@ -237,6 +246,26 @@ export const App: React.FC = () => {
       window.removeEventListener('beforeinstallprompt', onInstallPrompt);
     };
   }, [bootstrap, flushOfflineQueue, syncClips, setInstallPromptEvent]);
+
+  // Unread tab title badge + clear unread on focus/visibility return
+  useEffect(() => {
+    document.title =
+      unreadCount > 0
+        ? `(${unreadCount}) ${BRAND.displayName} — ${BRAND.domain}`
+        : `${BRAND.displayName} — ${BRAND.domain}`;
+  }, [unreadCount]);
+
+  useEffect(() => {
+    const onFocusOrVisible = () => {
+      if (!document.hidden) clearUnread();
+    };
+    window.addEventListener('focus', onFocusOrVisible);
+    document.addEventListener('visibilitychange', onFocusOrVisible);
+    return () => {
+      window.removeEventListener('focus', onFocusOrVisible);
+      document.removeEventListener('visibilitychange', onFocusOrVisible);
+    };
+  }, [clearUnread]);
 
   // Global Ctrl+V Paste Capture (works anywhere outside inputs/textareas/contentEditable)
   useEffect(() => {
@@ -792,10 +821,14 @@ export const App: React.FC = () => {
             devices={devices}
             devicesLoading={devicesLoading}
             vaultSettings={vaultSettings}
+            storageStatus={storageStatus}
+            storageLoading={storageLoading}
+            unpinnedCount={unpinnedCount}
             cfAccess={cfAccess}
             accentId={accentId}
             auroraEnabled={auroraEnabled}
             imageQuality={imageQuality}
+            desktopNotifications={desktopNotifications}
             cacheStats={cacheStats}
             canInstallPwa={Boolean(installPromptEvent)}
             onClose={() => setSettingsOpen(false)}
@@ -804,9 +837,12 @@ export const App: React.FC = () => {
             onRotateVaultKey={rotateVaultKey}
             onSaveCfAccess={saveCfAccess}
             onUpdateDefaultTtl={updateDefaultTtl}
+            onRefreshStorage={loadStorageStatus}
+            onClearUnpinned={clearUnpinnedClips}
             onSetAccent={setAccent}
             onToggleAurora={toggleAurora}
             onSetImageQuality={setImageQuality}
+            onToggleDesktopNotifications={setDesktopNotifications}
             onClearCache={clearLocalCache}
             onInstallPwa={triggerInstallPwa}
             onSignOutAndWipe={signOutAndWipe}
